@@ -44,8 +44,9 @@ function setMode(m) {
   mode = m;
   document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
   $('scanner').classList.toggle('mode-cerca', m === 'cerca');
-  target = null;
-  banner(m === 'cerca' ? 'CERCA: codice a barre o etichetta' : 'ACQUISISCI: passa le bottiglie', 'info', 1800);
+  if (sheetOpen) closeSheet();
+  target = null; step = 'attesa'; scanB = null; renderSteps(); renderList();
+  banner(m === 'cerca' ? '🔍 CERCA: codice a barre o etichetta' : '📷 ACQUISISCI: premi Avvia scan', 'info', 1800);
   armed = true; lastShotThumb = null;
   renderCurrent();
 }
@@ -150,7 +151,7 @@ function mapper() {
 function guideRect() {
   const r = camBox();
   // sotto barra, modalità e indicazioni (≈170 px), sopra il banner (≈70 px)
-  const top = 172, bottom = 74;
+  const top = 120, bottom = 74;
   const w = Math.min(r.width * 0.74, 480), h = Math.max(120, Math.min(r.height - top - bottom, w * 1.15));
   return { x: (r.width - w) / 2, y: top + Math.max(0, (r.height - top - bottom - h) / 2), w, h };
 }
@@ -425,11 +426,49 @@ function makeBottle(o) {
 function checkComplete(b) {
   if (!b.announced && b.photos.length && (b.barcode || b.assente)) {
     b.announced = true;
-    banner(`✓ BOTTIGLIA n° ${b.num} COMPLETA · passa la prossima`, 'ok', 2200);
+    banner(`✓ BOTTIGLIA n° ${b.num} COMPLETA · premi Avvia scan per la prossima`, 'ok', 2200);
     vibrate([80, 60, 80]);
     if (b === target) target = null;
     if (b === current) forceNew = true; // la prossima etichetta è una bottiglia nuova
   }
+}
+
+// ---------- flusso guidato: attesa → etichetta → scelta → codice → attesa ----------
+// La fotocamera resta sempre accesa; si scatta solo dopo "Avvia scan".
+let step = 'attesa', scanB = null;
+function setStep(s, b = scanB) {
+  step = s; scanB = s === 'attesa' ? null : b; target = scanB;
+  armed = true; lastShotThumb = null; confirmOk = null; stillSince = now();
+  renderSteps(); renderList(); renderCurrent();
+}
+function startScan(b = null) { if (mode !== 'acquisisci') setMode('acquisisci'); setStep('etichetta', b); vibrate(20); }
+function goIdle() { setStep('attesa'); }
+function renderSteps() {
+  const box = $('scan-actions'); box.innerHTML = '';
+  const btn = (label, cls, fn) => { const e = document.createElement('button'); e.className = cls; e.textContent = label; e.onclick = fn; return e; };
+  const note = (txt) => { const p = document.createElement('p'); p.className = 'step-note'; p.textContent = txt; return p; };
+  const row = (...els) => { const d = document.createElement('div'); d.className = 'row'; d.append(...els); return d; };
+  const n = scanB ? ` n° ${scanB.num}` : '';
+  if (step === 'attesa') box.append(btn('▶ Avvia scan', 'big start', () => startScan()));
+  else if (step === 'etichetta') box.append(note(`Inquadra l'etichetta${n}: scatta da sola (o tocca lo schermo)`), btn('Annulla', 'mid', cancelScan));
+  else if (step === 'scelta') box.append(
+    btn('📷 Scannerizza barcode', 'big', () => setStep('codice')),
+    btn('✓ Completa senza codice', 'big alt', completeWithout),
+    row(btn('Scarta questa bottiglia', 'mid danger', cancelScan)));
+  else if (step === 'codice') box.append(
+    note(`Inquadra il codice a barre della bottiglia${n}`),
+    row(btn('← Indietro', 'mid', () => setStep('scelta')), btn('✓ Completa senza codice', 'mid', completeWithout)));
+}
+function completeWithout() {
+  const b = scanB;
+  if (b && b.photos.length) markAssente(b);
+  goIdle();
+}
+function cancelScan() {
+  const b = scanB;
+  // bottiglia nuova appena iniziata: si toglie; una vecchia presa dalla lista resta com'era
+  if (b && !b.fromList && b.photos.length) discardBottle(b);
+  goIdle();
 }
 
 function onBarcode(code, pts) {
@@ -438,8 +477,9 @@ function onBarcode(code, pts) {
   if (!/^\d{8,14}$/.test(code)) return;
   if (sheetOpen) return;
   if (mode === 'cerca') { lookup(code); return; }
-  if (!target && current && current.barcode === code && t - lastEvent < cfg.gap * 1000) { lastEvent = t; return; }
-  const b = activeBottle(t, code);
+  // in acquisizione il codice vale solo dopo l'etichetta (scelta) o dopo "Scannerizza barcode"
+  if ((step !== 'scelta' && step !== 'codice') || !scanB) return;
+  const b = scanB;
   if (b.barcode === code) return;
   b.barcode = code; b.barcodeAt = t; b.assente = false;
   lastEvent = t;
@@ -449,8 +489,8 @@ function onBarcode(code, pts) {
     const { error } = await sb.from(TABLE).update({ barcode: code, barcode_assente: false }).eq('id', b.id);
     if (error) throw error;
   });
-  if (!b.photos.length) banner(`Codice letto · ora inquadra l'etichetta`, 'info');
   checkComplete(b);
+  if (b.photos.length) goIdle(); else setStep('etichetta', b);
   renderAll(b);
   checkDuplicateBarcode(b, code);
 }
@@ -504,6 +544,7 @@ function dropFromList(b) {
   const i = bottles.indexOf(b); if (i >= 0) bottles.splice(i, 1);
   if (current === b) { current = null; forceNew = true; }
   if (target === b) target = null;
+  if (scanB === b) goIdle();
   b.dupOf = true;
   renderList(); renderCount(); renderCurrent(); renderQueue();
 }
@@ -535,23 +576,21 @@ function mergeInto(b, ex) {
 
 let flashUntil = 0;
 async function takeLabelPhoto(t) {
-  let b;
-  if (target && t < targetUntil) b = target;
-  // foto del retro scattata mentre si legge il codice: stessa bottiglia
-  else if (current && current.barcode && t - current.barcodeAt <= 2500) b = current;
-  // altrimenti: dopo una bottiglia completa la prossima etichetta apre una bottiglia nuova (forceNew)
-  else b = activeBottle(t);
-  if (b.photos.length >= 4) return;
+  if (step !== 'etichetta' || mode !== 'acquisisci') return;
+  const b = scanB || newBottle();
+  if (b.photos.length >= 4) { toast('Massimo 4 foto per bottiglia'); goIdle(); return; }
   lastEvent = t;
   flashUntil = t + 600;
   vibrate(60);
+  // una foto per volta: subito dopo si sceglie codice a barre o "completa senza"
+  if (b.barcode || b.assente) { banner('Foto aggiunta ✓', 'ok'); goIdle(); }
+  else { setStep('scelta', b); banner(`Bottiglia n° ${b.num} · etichetta presa ✓`, 'ok'); }
   let vec = null;
   try { if (net) vec = await embedCanvas(cropCanvas()); } catch (e) { console.warn(e); }
   const blob = await captureJpeg();
   const photo = { path: `${b.id}/${Date.now()}.jpg`, url: URL.createObjectURL(blob), state: 'pending' };
   b.photos.push(photo); b.lastPhotoAt = t;
   if (vec && b.photos.length === 1 && !b.barcode) checkDuplicateLabel(b, vec);
-  if (b === target) targetUntil = t + 20000;
   renderAll(b);
   enqueue(b, async () => {
     await ensureRow(b);
@@ -687,10 +726,10 @@ function loop(t) {
       const rejected = rejectThumb && t - rejectAt < 1200 && thumbDiff(thumb, rejectThumb) < cfg.newScene;
       const v = lastVerdict ? ` · Etichetta ${Math.round(lastVerdict.score * 100)}% ${lastVerdict.score * 100 >= cfg.filter ? '✓' : '✗'}` : '';
       $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Pronto ${okD ? '✓' : '✗'}${v}`;
-      const soloCodice = target && targetKind === 'codice' && t < targetUntil;
-      hint = soloCodice ? `Mostra il codice a barre · bottiglia n° ${target.num}`
-        : target ? `Completa la bottiglia n° ${target.num}` : "Inquadra l'etichetta";
-      if (soloCodice) { /* aspetta solo il codice a barre: nessuna foto automatica */ }
+      const n = scanB ? ` · bottiglia n° ${scanB.num}` : '';
+      hint = { attesa: 'Premi ▶ Avvia scan', etichetta: `Inquadra l'etichetta${n}`,
+        scelta: 'Etichetta presa ✓ · scegli qui sotto', codice: `Inquadra il codice a barre${n}` }[step];
+      if (step !== 'etichetta') { $('diag').textContent = ''; confirmOk = null; }
       else {
       if (!okS) hint = 'Avvicina / metti a fuoco';
       else if (!okM) hint = 'Tieni ferma la bottiglia';
@@ -713,22 +752,20 @@ function loop(t) {
               // serve una seconda conferma sulla stessa inquadratura: niente scatti su frame di passaggio
               if (!confirmOk || thumbDiff(shot, confirmOk) >= cfg.newScene) { confirmOk = shot; return; }
               confirmOk = null;
-              if (!sheetOpen && mode === 'acquisisci' && now() > flashUntil) { lastShotThumb = shot; armed = false; takeLabelPhoto(now()); }
+              if (!sheetOpen && mode === 'acquisisci' && step === 'etichetta' && now() > flashUntil) { lastShotThumb = shot; armed = false; takeLabelPhoto(now()); }
             } else { confirmOk = null; rejectThumb = shot; rejectAt = now(); }
           }).catch((e) => console.warn(e)).finally(() => { classifying = false; });
         }
-      } else if (!okD && okS && okM && t > flashUntil) hint = 'Etichetta presa · gira verso il codice';
+      }
       if (!okM) confirmOk = null;
       }
       if (t < flashUntil) hint = 'Etichetta acquisita ✓';
-      const b = target || current;
-      if (b && t >= flashUntil && b.photos.length && !b.barcode && !b.assente && t - lastEvent < cfg.gap * 1000) hint = 'Ora il codice a barre';
     }
     $('hint').textContent = hint;
-    if (target && t > targetUntil) { target = null; targetKind = 'foto'; renderCurrent(); }
   }
-  // con ZXing (iPhone) il lettore pesa: non lo sovrapponiamo al filtro etichette
-  if (!sheetOpen && !(zxReader && classifying)) scanBarcode(t);
+  // il lettore di codici lavora solo quando serve (ricerca, oppure dopo l'etichetta)
+  const wantCode = mode === 'cerca' || step === 'scelta' || step === 'codice';
+  if (!sheetOpen && wantCode && !(zxReader && classifying)) scanBarcode(t);
   draw(t);
 }
 
@@ -738,7 +775,7 @@ function draw(t) {
   const g = guideRect();
   const flashing = t < flashUntil;
   const blink = flashing && Math.floor((flashUntil - t) / 120) % 2 === 0;
-  if (mode === 'acquisisci') {
+  if (mode === 'acquisisci' && (step === 'etichetta' || flashing)) {
     octx.lineWidth = flashing ? 8 : 3;
     octx.strokeStyle = flashing ? (blink ? '#22ff66' : '#16a34a') : 'rgba(255,255,255,0.75)';
     roundRect(g.x, g.y, g.w, g.h, 18); octx.stroke();
@@ -951,7 +988,8 @@ async function openBottle(b) {
 
 function focusBottle(b, msg, kind = 'foto') {
   if (mode !== 'acquisisci') setMode('acquisisci');
-  target = b; targetKind = kind; targetUntil = now() + 20000; armed = true; lastShotThumb = null; confirmOk = null;
+  b.fromList = b.created || b.announced || b !== scanB;
+  setStep(kind === 'codice' ? 'codice' : 'etichetta', b);
   closeSheet();
   banner(`${msg} · bottiglia n° ${b.num}`, 'info', 2500);
   renderList(); renderCurrent();
@@ -976,6 +1014,7 @@ async function deleteBottle(b) {
   bottles.splice(bottles.indexOf(b), 1);
   if (current === b) current = null;
   if (target === b) target = null;
+  if (scanB === b) goIdle();
   closeSheet(); renderList(); renderCount(); renderCurrent();
 }
 
@@ -1001,9 +1040,9 @@ function renderQueue() {
 }
 function renderCurrent() {
   if (mode === 'cerca') { $('current').textContent = 'Ricerca: inquadra il codice a barre oppure l\'etichetta'; return; }
-  const b = target || current;
+  const b = scanB || (step === 'attesa' ? bottles[0] : null);
   if (!b) { $('current').textContent = 'Pronto per la prima bottiglia'; return; }
-  $('current').innerHTML = (target ? '🎯 ' : '') + `Bottiglia n° ${b.num}: ` +
+  $('current').innerHTML = (scanB ? '🎯 ' : 'Ultima · ') + `Bottiglia n° ${b.num}: ` +
     `<span class="${b.photos.length ? 'ok' : ''}">${b.photos.length} foto</span> · ` +
     (b.barcode ? `<span class="ok">EAN ${esc(b.barcode)}</span>` : b.assente ? 'senza codice' : '<span class="warn">codice a barre mancante</span>');
 }
@@ -1033,15 +1072,10 @@ function renderAll(b) { renderCard(b); renderCurrent(); renderCount(); renderQue
 video.addEventListener('click', () => {
   // immagine ferma: il tocco riavvia la fotocamera invece di scattare
   if (video.paused || !video.videoWidth || track?.readyState === 'ended' || now() - lastFrameAt > 1500) { lastRestart = 0; restartCamera(true); return; }
-  if (mode !== 'acquisisci' || now() < flashUntil) return;
+  if (mode !== 'acquisisci' || step !== 'etichetta' || now() < flashUntil) return;
   if (lastSample) lastShotThumb = lastSample.thumb;
   armed = false;
   takeLabelPhoto(now());
-});
-$('btn-next').addEventListener('click', () => {
-  forceNew = true; target = null; lastShotThumb = null; armed = true;
-  $('current').textContent = 'Pronto per la prossima bottiglia'; vibrate(20);
-  renderList();
 });
 $('btn-bg').addEventListener('click', () => { bgThumb = prevThumb; toast('Sfondo memorizzato'); });
 document.querySelectorAll('#modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
@@ -1076,5 +1110,6 @@ addEventListener('appinstalled', () => { $('btn-install').classList.add('hidden'
 if (!standalone && /iphone|ipad|ipod/i.test(navigator.userAgent)) $('ios-install').classList.remove('hidden');
 
 renderQueue();
+renderSteps();
 renderCurrent();
 init();

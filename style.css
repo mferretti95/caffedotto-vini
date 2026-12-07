@@ -29,17 +29,18 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 #topbar { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 10px;
   padding: calc(env(safe-area-inset-top) + 8px) 12px 8px; background: linear-gradient(#000c, #0000); }
 #count { font-size: 17px; font-weight: 700; }
-#queue { flex: 1; font-size: 14px; color: #ddd; }
+#queue { flex: 1; min-width: 0; font-size: 13px; color: #ddd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .icon { font-size: 22px; width: 48px; height: 48px; border-radius: 50%; background: #0008; }
 
-#modes { position: absolute; left: 12px; right: 12px; top: calc(env(safe-area-inset-top) + 62px); display: flex; gap: 6px;
-  background: #000a; border-radius: 14px; padding: 4px; }
-#modes button { flex: 1; padding: 12px 8px; border-radius: 11px; font-weight: 600; font-size: 16px; color: #ddd; }
-#modes button.on { background: #f2f2f2; color: #111; }
+/* interruttore modalità: due icone in una pillola, quella attiva in chiaro */
+#modes { display: flex; gap: 2px; background: #000a; border-radius: 99px; padding: 3px; }
+#modes button { width: 44px; height: 42px; border-radius: 99px; font-size: 21px; background: none; opacity: .7; filter: grayscale(1); }
+#modes button.on { filter: none; }
+#modes button.on { background: #f2f2f2; opacity: 1; }
 
-#hint { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 122px); text-align: center;
+#hint { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 68px); text-align: center;
   font-size: 19px; font-weight: 700; text-shadow: 0 1px 4px #000; }
-#diag { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 148px); text-align: center;
+#diag { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 94px); text-align: center;
   font-size: 13px; color: #eee; text-shadow: 0 1px 3px #000; font-variant-numeric: tabular-nums; }
 
 #banner { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 14px; border-radius: 14px; text-align: center;
@@ -70,7 +71,14 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .dot.g { background: #22c55e; } .dot.y { background: #facc15; } .dot.r { background: #ef4444; }
 
 /* modalità ricerca */
-#scanner.mode-cerca #diag, #scanner.mode-cerca #btn-next, #scanner.mode-cerca .legend { display: none; }
+#scanner.mode-cerca #diag, #scanner.mode-cerca #scan-actions, #scanner.mode-cerca .legend { display: none; }
+
+/* pulsanti del flusso di acquisizione */
+#scan-actions { display: flex; flex-direction: column; gap: 8px; }
+#scan-actions .row { display: flex; gap: 8px; }
+#scan-actions .row > * { flex: 1; }
+#scan-actions .step-note { font-size: 15px; color: #ddd; text-align: center; padding: 4px 0; }
+.big.start { font-size: 21px; padding: 18px; }
 
 /* scheda */
 #sheet { position: absolute; inset: 0; background: #000a; display: flex; align-items: flex-end; z-index: 5; }
