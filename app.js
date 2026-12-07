@@ -765,8 +765,10 @@ async function openCandidates(hits) {
 
 async function signed(paths) {
   if (!paths?.length) return [];
-  const s = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
-  return (s.data || []).map((x) => x.signedUrl).filter(Boolean);
+  try { // senza foto la scheda si apre lo stesso (es. rete debole)
+    const s = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
+    return (Array.isArray(s.data) ? s.data : []).map((x) => x.signedUrl).filter(Boolean);
+  } catch (e) { console.warn('foto non disponibili', e); return []; }
 }
 const euro = (v) => (v == null ? '—' : Number(v).toLocaleString('it-IT', { style: 'currency', currency: 'EUR' }));
 
