@@ -103,8 +103,10 @@ function mapper() {
 }
 function guideRect() {
   const r = camBox();
-  const w = Math.min(r.width * 0.74, 480), h = Math.min(r.height * 0.6, w * 1.15);
-  return { x: (r.width - w) / 2, y: (r.height - h) / 2 + 20, w, h };
+  // sotto barra, modalità e indicazioni (≈170 px), sopra il banner (≈70 px)
+  const top = 172, bottom = 74;
+  const w = Math.min(r.width * 0.74, 480), h = Math.max(120, Math.min(r.height - top - bottom, w * 1.15));
+  return { x: (r.width - w) / 2, y: top + Math.max(0, (r.height - top - bottom - h) / 2), w, h };
 }
 function guideRectVideo() {
   const g = guideRect(), m = mapper();
