@@ -11,8 +11,8 @@ html, body { height: 100%; background: #111; color: #f2f2f2; font: 17px/1.35 sys
 form { display: flex; flex-direction: column; gap: 12px; }
 input[type=email], input[type=password] { font-size: 18px; padding: 16px; border-radius: 12px; border: 1px solid #444; background: #1d1d1d; color: #fff; }
 button { font: inherit; color: inherit; border: 0; cursor: pointer; }
-.big { font-size: 20px; font-weight: 600; padding: 18px; border-radius: 14px; background: #1f9d55; color: #fff; }
-.big:active { background: #17803f; }
+.big { font-size: 20px; font-weight: 600; padding: 18px; border-radius: 14px; background: #15803d; color: #fff; }
+.big:active { background: #116932; }
 .mid { flex: 1; padding: 14px; border-radius: 12px; background: #333; }
 .link { background: none; color: #999; text-decoration: underline; padding: 8px; }
 .err { color: #ff7b7b; min-height: 1.4em; }
