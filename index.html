@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#111111">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Caffedotto Vini – Scanner (prototipo)</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 
@@ -28,7 +28,7 @@
 <section id="start" class="screen hidden">
   <div class="login-box">
     <h1>Pronto</h1>
-    <p class="sub">Inquadra un'etichetta alla volta dentro il riquadro.<br>Poi gira la bottiglia verso il codice a barre.</p>
+    <p class="sub">Inquadra un'etichetta alla volta dentro il riquadro.<br>Poi gira la bottiglia verso il codice a barre.<br>Se non scatta da solo, tocca lo schermo.</p>
     <button id="btn-start" class="big">Avvia scanner</button>
     <button id="btn-logout" class="link">Esci</button>
   </div>
@@ -47,6 +47,7 @@
   </div>
 
   <div id="hint">Inquadra l'etichetta</div>
+  <div id="diag"></div>
 
   <div id="bottom">
     <div id="current"></div>
@@ -78,6 +79,6 @@
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js" defer></script>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=2"></script>
 </body>
 </html>

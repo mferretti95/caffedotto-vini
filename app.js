@@ -11,9 +11,10 @@ const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
 
 // ---------- regolazioni ----------
-const DEFAULTS = { sharp: 60, still: 6, stable: 450, newScene: 18, gap: 4 };
-let cfg = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('vini_cfg') || '{}') };
-const saveCfg = () => localStorage.setItem('vini_cfg', JSON.stringify(cfg));
+const DEFAULTS = { sharp: 35, still: 10, stable: 350, newScene: 14, gap: 4 };
+const CFG_KEY = 'vini_cfg_v2';
+let cfg = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(CFG_KEY) || '{}') };
+const saveCfg = () => localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
 
 // ---------- schermate ----------
 function show(id) {
@@ -110,7 +111,7 @@ const T = 24;                 // lato miniatura per confronto scene
 const acan = document.createElement('canvas'); acan.width = A; acan.height = A;
 const actx = acan.getContext('2d', { willReadFrequently: true });
 let prevThumb = null, lastShotThumb = null, bgThumb = null, bgTimer = 0;
-let stillSince = 0;
+let stillSince = 0, lastSample = null;
 
 function sample() {
   const r = guideRectVideo();
@@ -137,7 +138,10 @@ function sample() {
 }
 const thumbDiff = (a, b) => {
   if (!a || !b) return 255;
-  let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length;
+  let ma = 0, mb = 0;
+  for (let i = 0; i < a.length; i++) { ma += a[i]; mb += b[i]; }
+  const off = (ma - mb) / a.length; // compensa i cambi di esposizione automatica
+  let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i] - off); return s / a.length;
 };
 
 // ---------- codici a barre ----------
@@ -158,14 +162,13 @@ async function setupBarcode() {
   const Z = window.ZXing;
   const hints = new Map();
   hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E]);
-  hints.set(Z.DecodeHintType.TRY_HARDER, true);
   zxReader = new Z.MultiFormatReader(); zxReader.setHints(hints);
   zxCanvas = document.createElement('canvas'); zxCtx = zxCanvas.getContext('2d', { willReadFrequently: true });
   $('m-reader').textContent = 'ZXing';
 }
 
 async function scanBarcode(now) {
-  if (barcodeBusy || now - lastBarcodeScan < (detector ? 120 : 220)) return;
+  if (barcodeBusy || now - lastBarcodeScan < (detector ? 120 : 300)) return;
   lastBarcodeScan = now; barcodeBusy = true;
   try {
     if (detector) {
@@ -178,7 +181,7 @@ async function scanBarcode(now) {
       }
     } else if (zxReader) {
       const Z = window.ZXing;
-      const scale = Math.min(1, 960 / video.videoWidth);
+      const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
       zxCanvas.width = Math.round(video.videoWidth * scale); zxCanvas.height = Math.round(video.videoHeight * scale);
       zxCtx.drawImage(video, 0, 0, zxCanvas.width, zxCanvas.height);
       try {
@@ -318,21 +321,22 @@ function loop(now) {
     prevThumb = thumb;
     if (motion > cfg.still) stillSince = now;
     const stable = now - stillSince >= cfg.stable;
-    // sfondo: primo fotogramma fermo nei primi 2,5 s (o tasto "Memorizza sfondo")
-    if (!bgThumb && stable && now - bgTimer < 2500) { bgThumb = thumb; toast('Sfondo memorizzato'); }
     const diffLast = thumbDiff(thumb, lastShotThumb);
-    const diffBg = thumbDiff(thumb, bgThumb);
+    const diffBg = bgThumb ? thumbDiff(thumb, bgThumb) : 255;
+    lastSample = { sharp, motion, diffLast, thumb };
     $('m-sharp').textContent = sharp.toFixed(0);
     $('m-motion').textContent = motion.toFixed(1);
     $('m-diff').textContent = Math.min(diffLast, diffBg).toFixed(0);
 
     let hint = "Inquadra l'etichetta";
-    if (motion > cfg.still) hint = 'Tieni ferma la bottiglia';
-    else if (sharp < cfg.sharp) hint = 'Avvicina / metti a fuoco';
-    if (stable && sharp >= cfg.sharp && diffLast >= cfg.newScene && diffBg >= cfg.newScene && now > flashUntil) {
+    if (sharp < cfg.sharp) hint = 'Avvicina / metti a fuoco';
+    else if (!stable) hint = 'Tieni ferma la bottiglia';
+    const okS = sharp >= cfg.sharp, okM = stable, okD = diffLast >= cfg.newScene && diffBg >= cfg.newScene;
+    $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Nuova ${Math.min(diffLast, diffBg).toFixed(0)} ${okD ? '✓' : '✗'}`;
+    if (okS && okM && okD && now > flashUntil) {
       lastShotThumb = thumb;
       takeLabelPhoto(now);
-    }
+    } else if (!okD && okS && okM && now > flashUntil) hint = 'Etichetta già acquisita · passa oltre';
     if (now < flashUntil) hint = 'Etichetta acquisita ✓';
     else if (current && now - lastEvent < cfg.gap * 1000 && !current.barcode) hint = 'Gira verso il codice a barre';
     $('hint').textContent = hint;
@@ -395,6 +399,11 @@ function renderThumb(b) {
   b.thumbEl.querySelector('.b').textContent = b.barcode ? 'EAN ✓' : '';
 }
 
+video.addEventListener('click', () => {
+  if (!video.videoWidth || performance.now() < flashUntil) return;
+  if (lastSample) lastShotThumb = lastSample.thumb;
+  takeLabelPhoto(performance.now());
+});
 $('btn-next').addEventListener('click', () => { forceNew = true; lastShotThumb = null; $('current').textContent = 'Pronto per la prossima bottiglia'; vibrate(20); });
 $('btn-bg').addEventListener('click', () => { bgThumb = prevThumb; toast('Sfondo memorizzato'); });
 

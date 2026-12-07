@@ -31,6 +31,9 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 #hint { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 74px); text-align: center;
   font-size: 18px; font-weight: 600; text-shadow: 0 1px 4px #000; }
 
+#diag { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 102px); text-align: center;
+  font-size: 14px; color: #e5e5e5; text-shadow: 0 1px 3px #000; font-variant-numeric: tabular-nums; }
+
 #bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(env(safe-area-inset-bottom) + 12px);
   background: linear-gradient(#0000, #000d 30%); display: flex; flex-direction: column; gap: 10px; }
 #current { font-size: 16px; min-height: 1.4em; text-shadow: 0 1px 3px #000; }
