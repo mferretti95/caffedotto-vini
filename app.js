@@ -11,8 +11,8 @@ const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
 
 // ---------- regolazioni ----------
-const DEFAULTS = { sharp: 35, still: 10, stable: 350, newScene: 14, gap: 4 };
-const CFG_KEY = 'vini_cfg_v2';
+const DEFAULTS = { sharp: 35, still: 10, stable: 350, newScene: 14, gap: 3 };
+const CFG_KEY = 'vini_cfg_v3';
 let cfg = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(CFG_KEY) || '{}') };
 const saveCfg = () => localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
 
@@ -229,7 +229,7 @@ function onBarcode(code, pts) {
   if (current && current.barcode === code && now - lastEvent < cfg.gap * 1000) { lastEvent = now; return; }
   if (needNewBottle(now, code)) newBottle();
   if (current.barcode === code) return;
-  current.barcode = code;
+  current.barcode = code; current.barcodeAt = now;
   lastEvent = now;
   vibrate([30, 40, 30]);
   const b = current;
@@ -243,7 +243,8 @@ function onBarcode(code, pts) {
 
 let flashUntil = 0;
 async function takeLabelPhoto(now) {
-  if (needNewBottle(now)) newBottle();
+  // il codice a barre di solito è l'ultimo passo: la foto dopo il codice è una bottiglia nuova
+  if (needNewBottle(now) || (current && current.barcode && now - current.barcodeAt > 1200)) newBottle();
   const b = current;
   if (b.photos >= 4) return;
   b.photos++;
