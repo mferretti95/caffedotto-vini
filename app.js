@@ -1,4 +1,4 @@
-// Caffedotto Vini – prototipo scanner (fase 1)
+// Caffedotto Vini – scanner (prototipo)
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 
 // Chiave pubblica: i dati sono protetti da login + RLS (solo utenti autorizzati).
@@ -9,6 +9,7 @@ const TABLE = 'vini_articoli';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------- regolazioni ----------
 const DEFAULTS = { sharp: 35, still: 10, stable: 350, newScene: 14, gap: 3 };
@@ -20,24 +21,32 @@ const saveCfg = () => localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
 function show(id) {
   for (const s of ['login', 'start', 'scanner']) $(s).classList.toggle('hidden', s !== id);
 }
-
 async function init() {
   const { data } = await sb.auth.getSession();
   show(data.session ? 'start' : 'login');
 }
-
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('login-err').textContent = '';
   const { error } = await sb.auth.signInWithPassword({ email: $('email').value.trim(), password: $('password').value });
   if (error) { $('login-err').textContent = 'Accesso non riuscito: ' + error.message; return; }
-  // verifica che l'utente sia autorizzato a leggere i vini
   const r = await sb.from(TABLE).select('id', { count: 'exact', head: true });
   if (r.error) { $('login-err').textContent = 'Utente non autorizzato.'; await sb.auth.signOut(); return; }
   show('start');
 });
 $('btn-logout').addEventListener('click', async () => { await sb.auth.signOut(); show('login'); });
 $('btn-start').addEventListener('click', startScanner);
+
+// ---------- modalità: acquisisci / cerca ----------
+let mode = 'acquisisci';
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
+  $('scanner').classList.toggle('mode-cerca', m === 'cerca');
+  target = null;
+  banner(m === 'cerca' ? 'CERCA: inquadra il codice a barre' : 'ACQUISISCI: passa le bottiglie', 'info', 1800);
+  renderCurrent();
+}
 
 // ---------- fotocamera ----------
 const video = $('video');
@@ -68,34 +77,33 @@ async function startScanner() {
   });
   resizeOverlay();
   await setupBarcode();
-  bgTimer = performance.now();
+  loadHistory();
   requestAnimationFrame(loop);
 }
-
 $('btn-torch').addEventListener('click', async () => {
   torchOn = !torchOn;
   try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch {}
 });
 
+function camBox() { return $('cam').getBoundingClientRect(); }
 function resizeOverlay() {
-  const dpr = window.devicePixelRatio || 1;
-  overlay.width = innerWidth * dpr; overlay.height = innerHeight * dpr;
+  const r = camBox(), dpr = window.devicePixelRatio || 1;
+  overlay.width = r.width * dpr; overlay.height = r.height * dpr;
   octx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 addEventListener('resize', resizeOverlay);
 
-// mappa coordinate video -> schermo (object-fit: cover)
+// mappa coordinate video -> riquadro fotocamera (object-fit: cover)
 function mapper() {
-  const vw = video.videoWidth, vh = video.videoHeight;
-  const s = Math.max(innerWidth / vw, innerHeight / vh);
-  const ox = (innerWidth - vw * s) / 2, oy = (innerHeight - vh * s) / 2;
-  return { s, ox, oy, toScreen: (x, y) => [x * s + ox, y * s + oy], toVideo: (x, y) => [(x - ox) / s, (y - oy) / s] };
+  const r = camBox(), vw = video.videoWidth, vh = video.videoHeight;
+  const s = Math.max(r.width / vw, r.height / vh);
+  const ox = (r.width - vw * s) / 2, oy = (r.height - vh * s) / 2;
+  return { toScreen: (x, y) => [x * s + ox, y * s + oy], toVideo: (x, y) => [(x - ox) / s, (y - oy) / s] };
 }
-
-// riquadro guida in coordinate schermo
 function guideRect() {
-  const w = Math.min(innerWidth * 0.78, 520), h = Math.min(innerHeight * 0.5, w * 1.15);
-  return { x: (innerWidth - w) / 2, y: (innerHeight - h) / 2 - 20, w, h };
+  const r = camBox();
+  const w = Math.min(r.width * 0.74, 480), h = Math.min(r.height * 0.6, w * 1.15);
+  return { x: (r.width - w) / 2, y: (r.height - h) / 2 + 20, w, h };
 }
 function guideRectVideo() {
   const g = guideRect(), m = mapper();
@@ -106,11 +114,11 @@ function guideRectVideo() {
 }
 
 // ---------- analisi immagine (nitidezza + stabilità) ----------
-const A = 160;                // lato del campione per nitidezza
-const T = 20;                 // lato miniatura per confronto scene (A/T deve essere intero)
+const A = 160;   // lato del campione per nitidezza
+const T = 20;    // lato miniatura per confronto scene (A/T intero)
 const acan = document.createElement('canvas'); acan.width = A; acan.height = A;
 const actx = acan.getContext('2d', { willReadFrequently: true });
-let prevThumb = null, lastShotThumb = null, bgThumb = null, bgTimer = 0;
+let prevThumb = null, lastShotThumb = null, bgThumb = null;
 let stillSince = 0, lastSample = null, armed = true;
 
 function sample() {
@@ -119,7 +127,6 @@ function sample() {
   const d = actx.getImageData(0, 0, A, A).data;
   const g = new Float32Array(A * A);
   for (let i = 0, j = 0; i < d.length; i += 4, j++) g[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-  // varianza del Laplaciano
   let sum = 0, sum2 = 0, n = 0;
   for (let y = 1; y < A - 1; y++) for (let x = 1; x < A - 1; x++) {
     const k = y * A + x;
@@ -127,7 +134,6 @@ function sample() {
     sum += l; sum2 += l * l; n++;
   }
   const sharp = sum2 / n - (sum / n) ** 2;
-  // miniatura TxT
   const thumb = new Float32Array(T * T), step = A / T;
   for (let ty = 0; ty < T; ty++) for (let tx = 0; tx < T; tx++) {
     let s = 0;
@@ -140,13 +146,13 @@ const thumbDiff = (a, b) => {
   if (!a || !b) return 255;
   let ma = 0, mb = 0;
   for (let i = 0; i < a.length; i++) { ma += a[i]; mb += b[i]; }
-  const off = (ma - mb) / a.length; // compensa i cambi di esposizione automatica
+  const off = (ma - mb) / a.length; // compensa l'esposizione automatica
   let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i] - off); return s / a.length;
 };
 
 // ---------- codici a barre ----------
 let detector = null, zxReader = null, zxCanvas = null, zxCtx = null, lastBarcodeScan = 0, barcodeBusy = false;
-let barcodeBox = null; // {pts:[[x,y]...] in coord video, until}
+let barcodeBox = null;
 
 async function setupBarcode() {
   if ('BarcodeDetector' in window) {
@@ -156,7 +162,6 @@ async function setupBarcode() {
       if (want.length) { detector = new BarcodeDetector({ formats: want }); $('m-reader').textContent = 'nativo'; return; }
     } catch {}
   }
-  // fallback ZXing (iPhone)
   for (let i = 0; i < 50 && !window.ZXing; i++) await new Promise((r) => setTimeout(r, 100));
   if (!window.ZXing) { $('m-reader').textContent = 'non disponibile'; return; }
   const Z = window.ZXing;
@@ -202,96 +207,159 @@ async function scanBarcode(now) {
   barcodeBusy = false;
 }
 
-// ---------- bottiglie (raggruppamento foto + codice) ----------
-const bottles = [];       // tutte le bottiglie della sessione
-let current = null;       // bottiglia in corso
-let lastEvent = 0;
-let forceNew = false;
+// ---------- bottiglie ----------
+// b = { id, num, created, photos:[{path, url, state}], barcode, barcodeAt, assente, error, chain, el, announced }
+const bottles = [];
+let current = null, lastEvent = 0, forceNew = false;
+let target = null, targetUntil = 0; // bottiglia scelta dalla lista da completare
+let nextNum = 1;
+const now = () => performance.now();
 
-function needNewBottle(now, barcode) {
+function bottleStatus(b) {
+  if (b.error || b.photos.some((p) => p.state === 'error') || (!b.photos.length && b.barcode && now() - b.barcodeAt > cfg.gap * 1000)) return 'r';
+  if (b.photos.length && (b.barcode || b.assente)) return 'g';
+  if (b.photos.length) return 'y';
+  return 'p'; // in corso
+}
+
+function needNewBottle(t, barcode) {
   if (!current || forceNew) return true;
-  if (now - lastEvent > cfg.gap * 1000) return true;
+  if (t - lastEvent > cfg.gap * 1000) return true;
   if (barcode && current.barcode && current.barcode !== barcode) return true;
   return false;
 }
+function activeBottle(t, barcode) {
+  if (target && t < targetUntil) return target;
+  if (target) { target = null; }
+  if (needNewBottle(t, barcode)) newBottle();
+  return current;
+}
 function newBottle() {
-  current = { id: crypto.randomUUID(), barcode: null, photos: 0, created: false, chain: Promise.resolve(), thumbEl: null, state: 'pending' };
+  const prev = current;
+  current = makeBottle({ id: crypto.randomUUID(), created: false });
   bottles.unshift(current);
   forceNew = false;
-  renderCount();
+  renderList(); renderCount();
+  if (prev && prev.photos.length && !prev.barcode && !prev.assente) {
+    banner(`NUOVA BOTTIGLIA n° ${current.num} · la ${prev.num} è senza codice`, 'warn');
+  } else {
+    banner(`NUOVA BOTTIGLIA n° ${current.num}`, 'info');
+  }
+  vibrate([20, 30, 20, 30, 20]);
   return current;
+}
+function makeBottle(o) {
+  return { photos: [], barcode: null, barcodeAt: 0, assente: false, error: null, chain: Promise.resolve(), el: null, announced: false, num: nextNum++, ...o };
+}
+function checkComplete(b) {
+  if (!b.announced && b.photos.length && (b.barcode || b.assente)) {
+    b.announced = true;
+    banner(`✓ BOTTIGLIA n° ${b.num} COMPLETA · passa la prossima`, 'ok', 2200);
+    vibrate([80, 60, 80]);
+    if (b === target) target = null;
+    if (b === current) forceNew = true; // la prossima etichetta è una bottiglia nuova
+  }
 }
 
 function onBarcode(code, pts) {
-  const now = performance.now();
-  if (pts) barcodeBox = { pts, until: now + 900 };
+  const t = now();
+  if (pts) barcodeBox = { pts, until: t + 900 };
   if (!/^\d{8,14}$/.test(code)) return;
-  if (current && current.barcode === code && now - lastEvent < cfg.gap * 1000) { lastEvent = now; return; }
-  if (needNewBottle(now, code)) newBottle();
-  if (current.barcode === code) return;
-  current.barcode = code; current.barcodeAt = now;
-  lastEvent = now;
+  if (sheetOpen) return;
+  if (mode === 'cerca') { lookup(code); return; }
+  if (!target && current && current.barcode === code && t - lastEvent < cfg.gap * 1000) { lastEvent = t; return; }
+  const b = activeBottle(t, code);
+  if (b.barcode === code) return;
+  b.barcode = code; b.barcodeAt = t; b.assente = false;
+  lastEvent = t;
   vibrate([30, 40, 30]);
-  const b = current;
   enqueue(b, async () => {
     await ensureRow(b);
-    const { error } = await sb.from(TABLE).update({ barcode: code }).eq('id', b.id);
+    const { error } = await sb.from(TABLE).update({ barcode: code, barcode_assente: false }).eq('id', b.id);
     if (error) throw error;
   });
-  renderCurrent();
+  if (!b.photos.length) banner(`Codice letto · ora inquadra l'etichetta`, 'info');
+  checkComplete(b);
+  renderAll(b);
 }
 
 let flashUntil = 0;
-async function takeLabelPhoto(now) {
-  // il codice a barre di solito è l'ultimo passo: la foto dopo il codice è una bottiglia nuova
-  if (needNewBottle(now) || (current && current.barcode && now - current.barcodeAt > 1200)) newBottle();
-  const b = current;
-  if (b.photos >= 4) return;
-  b.photos++;
-  const n = b.photos;
-  lastEvent = now;
-  flashUntil = now + 600;
+async function takeLabelPhoto(t) {
+  let b = activeBottle(t);
+  // dopo il codice a barre la foto successiva è una bottiglia nuova (salvo bottiglia scelta dalla lista)
+  if (b !== target && b.barcode && b.photos.length && t - b.barcodeAt > 1200) b = newBottle();
+  if (b.photos.length >= 4) return;
+  lastEvent = t;
+  flashUntil = t + 600;
   vibrate(60);
   const blob = await captureJpeg();
-  if (n === 1) addThumb(b, blob);
-  renderCurrent();
+  const photo = { path: `${b.id}/${Date.now()}.jpg`, url: URL.createObjectURL(blob), state: 'pending' };
+  b.photos.push(photo);
+  if (b === target) targetUntil = t + 20000;
+  renderAll(b);
   enqueue(b, async () => {
     await ensureRow(b);
-    const path = `${b.id}/${n}.jpg`;
-    const up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg', upsert: true });
-    if (up.error) throw up.error;
+    const up = await sb.storage.from(BUCKET).upload(photo.path, blob, { contentType: 'image/jpeg', upsert: true });
+    if (up.error) { photo.state = 'error'; throw up.error; }
     const { data, error } = await sb.from(TABLE).select('foto').eq('id', b.id).single();
     if (error) throw error;
-    const foto = [...new Set([...(data.foto || []), path])];
+    const foto = [...new Set([...(data.foto || []), photo.path])];
     const u = await sb.from(TABLE).update({ foto }).eq('id', b.id);
     if (u.error) throw u.error;
+    photo.state = 'saved';
   });
+  checkComplete(b);
 }
 
 async function ensureRow(b) {
   if (b.created) return;
-  const { error } = await sb.from(TABLE).insert({ id: b.id, stato: 'da_ricercare', barcode: b.barcode });
+  const { error } = await sb.from(TABLE).insert({ id: b.id, stato: 'da_ricercare', barcode: b.barcode, barcode_assente: b.assente });
   if (error) throw error;
   b.created = true;
 }
 
-// coda sequenziale per bottiglia, con contatore globale
-let pending = 0, failed = 0;
+// coda sequenziale per bottiglia: 3 tentativi, poi errore visibile
+let pending = 0;
 function enqueue(b, fn) {
   pending++; renderQueue();
   b.chain = b.chain.then(async () => {
+    let last;
     for (let attempt = 0; attempt < 3; attempt++) {
-      try { await fn(); b.state = 'saved'; return; }
-      catch (e) { console.warn(e); await new Promise((r) => setTimeout(r, 1500 * (attempt + 1))); }
+      try { await fn(); b.error = null; return; }
+      catch (e) { last = e; console.warn(e); await new Promise((r) => setTimeout(r, 1500 * (attempt + 1))); }
     }
-    b.state = 'error'; failed++;
-  }).finally(() => { pending--; renderQueue(); renderThumb(b); });
+    b.error = (last && (last.message || last.error || String(last))) || 'errore sconosciuto';
+    b.retryFn = fn;
+  }).finally(() => { pending--; renderAll(b); });
+}
+
+// ---------- storico da Supabase ----------
+async function loadHistory() {
+  const { data, error } = await sb.from(TABLE)
+    .select('id, created_at, barcode, barcode_assente, foto').order('created_at', { ascending: false }).limit(60);
+  if (error) { toast('Storico non caricato: ' + error.message, 3000); return; }
+  const known = new Set(bottles.map((b) => b.id));
+  const rows = data.filter((r) => !known.has(r.id));
+  const paths = rows.map((r) => (r.foto || [])[0]).filter(Boolean);
+  const urls = {};
+  if (paths.length) {
+    const s = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
+    (s.data || []).forEach((x) => { if (x.signedUrl) urls[x.path] = x.signedUrl; });
+  }
+  const old = rows.map((r) => makeBottle({
+    id: r.id, created: true, barcode: r.barcode, assente: r.barcode_assente, announced: true,
+    photos: (r.foto || []).map((p) => ({ path: p, url: urls[p], state: 'saved' })),
+    when: new Date(r.created_at),
+  }));
+  bottles.push(...old);
+  [...bottles].reverse().forEach((b, i) => { b.num = i + 1; }); // numerazione dal più vecchio
+  nextNum = bottles.length + 1;
+  renderList(); renderCount(); renderCurrent();
 }
 
 // ---------- JPEG compresso (max ~100 KB) ----------
 async function captureJpeg() {
   const r = guideRectVideo();
-  // allarga un po' il ritaglio attorno al riquadro
   const padX = r.w * 0.12, padY = r.h * 0.12;
   const sx = Math.max(0, r.x - padX), sy = Math.max(0, r.y - padY);
   const sw = Math.min(video.videoWidth - sx, r.w + 2 * padX), sh = Math.min(video.videoHeight - sy, r.h + 2 * padY);
@@ -312,53 +380,62 @@ async function captureJpeg() {
 
 // ---------- ciclo principale ----------
 let lastAnalysis = 0;
-function loop(now) {
+function loop(t) {
   requestAnimationFrame(loop);
   if (!video.videoWidth) return;
-  if (now - lastAnalysis >= 90) {
-    lastAnalysis = now;
+  if (t - lastAnalysis >= 90 && !sheetOpen) {
+    lastAnalysis = t;
     const { sharp, thumb } = sample();
     const motion = thumbDiff(thumb, prevThumb);
     prevThumb = thumb;
-    if (motion > cfg.still) stillSince = now;
-    const stable = now - stillSince >= cfg.stable;
+    if (motion > cfg.still) stillSince = t;
+    const stable = t - stillSince >= cfg.stable;
     const diffLast = thumbDiff(thumb, lastShotThumb);
     const diffBg = bgThumb ? thumbDiff(thumb, bgThumb) : 255;
-    lastSample = { sharp, motion, diffLast, thumb };
+    lastSample = { thumb };
+    if (diffLast >= cfg.newScene) armed = true;
     $('m-sharp').textContent = sharp.toFixed(0);
     $('m-motion').textContent = motion.toFixed(1);
     $('m-diff').textContent = Math.min(diffLast, diffBg).toFixed(0);
 
-    let hint = "Inquadra l'etichetta";
-    if (sharp < cfg.sharp) hint = 'Avvicina / metti a fuoco';
-    else if (!stable) hint = 'Tieni ferma la bottiglia';
-    // dopo uno scatto si riarma solo quando l'inquadratura cambia molto (bottiglia tolta o girata)
-    if (diffLast >= cfg.newScene) armed = true;
-    const okS = sharp >= cfg.sharp, okM = stable, okD = armed && diffBg >= cfg.newScene;
-    $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Pronto ${okD ? '✓' : '✗'} (${Math.min(diffLast, diffBg).toFixed(0)})`;
-    if (okS && okM && okD && now > flashUntil) {
-      lastShotThumb = thumb; armed = false;
-      takeLabelPhoto(now);
-    } else if (!okD && okS && okM && now > flashUntil) hint = 'Etichetta già acquisita · passa oltre';
-    if (now < flashUntil) hint = 'Etichetta acquisita ✓';
-    else if (current && now - lastEvent < cfg.gap * 1000 && !current.barcode) hint = 'Gira verso il codice a barre';
+    let hint;
+    if (mode === 'cerca') {
+      hint = 'Inquadra il codice a barre';
+      $('diag').textContent = '';
+    } else {
+      const okS = sharp >= cfg.sharp, okM = stable, okD = armed && diffBg >= cfg.newScene;
+      $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Pronto ${okD ? '✓' : '✗'}`;
+      hint = target ? `Completa la bottiglia n° ${target.num}` : "Inquadra l'etichetta";
+      if (!okS) hint = 'Avvicina / metti a fuoco';
+      else if (!okM) hint = 'Tieni ferma la bottiglia';
+      if (okS && okM && okD && t > flashUntil) {
+        lastShotThumb = thumb; armed = false;
+        takeLabelPhoto(t);
+      } else if (!okD && okS && okM && t > flashUntil) hint = 'Etichetta presa · gira verso il codice';
+      if (t < flashUntil) hint = 'Etichetta acquisita ✓';
+      const b = target || current;
+      if (b && t >= flashUntil && b.photos.length && !b.barcode && !b.assente && t - lastEvent < cfg.gap * 1000) hint = 'Ora il codice a barre';
+    }
     $('hint').textContent = hint;
+    if (target && t > targetUntil) { target = null; renderCurrent(); }
   }
-  scanBarcode(now);
-  draw(now);
+  if (!sheetOpen) scanBarcode(t);
+  draw(t);
 }
 
-function draw(now) {
-  octx.clearRect(0, 0, innerWidth, innerHeight);
+function draw(t) {
+  const r = camBox();
+  octx.clearRect(0, 0, r.width, r.height);
   const g = guideRect();
-  const flashing = now < flashUntil;
-  const blink = flashing && Math.floor((flashUntil - now) / 120) % 2 === 0;
-  octx.lineWidth = flashing ? 8 : 3;
-  octx.strokeStyle = flashing ? (blink ? '#22ff66' : '#16a34a') : 'rgba(255,255,255,0.75)';
-  roundRect(g.x, g.y, g.w, g.h, 18); octx.stroke();
-  if (flashing) { octx.fillStyle = 'rgba(34,255,102,0.12)'; roundRect(g.x, g.y, g.w, g.h, 18); octx.fill(); }
-
-  if (barcodeBox && now < barcodeBox.until) {
+  const flashing = t < flashUntil;
+  const blink = flashing && Math.floor((flashUntil - t) / 120) % 2 === 0;
+  if (mode === 'acquisisci') {
+    octx.lineWidth = flashing ? 8 : 3;
+    octx.strokeStyle = flashing ? (blink ? '#22ff66' : '#16a34a') : 'rgba(255,255,255,0.75)';
+    roundRect(g.x, g.y, g.w, g.h, 18); octx.stroke();
+    if (flashing) { octx.fillStyle = 'rgba(34,255,102,0.12)'; roundRect(g.x, g.y, g.w, g.h, 18); octx.fill(); }
+  }
+  if (barcodeBox && t < barcodeBox.until) {
     const m = mapper();
     const p = barcodeBox.pts.map(([x, y]) => m.toScreen(x, y));
     octx.lineWidth = 6; octx.strokeStyle = '#22ff66';
@@ -373,6 +450,130 @@ function roundRect(x, y, w, h, r) {
   octx.arcTo(x, y + h, x, y, r); octx.arcTo(x, y, x + w, y, r); octx.closePath();
 }
 
+// ---------- RICERCA: codice -> scheda tecnica ----------
+let lastLookup = { code: null, at: 0 };
+async function lookup(code) {
+  const t = now();
+  if (lastLookup.code === code && t - lastLookup.at < 4000) return;
+  lastLookup = { code, at: t };
+  vibrate([30, 40, 30]);
+  const { data, error } = await sb.from(TABLE).select('*').eq('barcode', code).order('created_at', { ascending: false });
+  if (error) { toast('Errore ricerca: ' + error.message, 3000); return; }
+  if (!data.length) { openNotFound(code); return; }
+  openScheda(data[0], data.length);
+}
+
+async function signed(paths) {
+  if (!paths?.length) return [];
+  const s = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
+  return (s.data || []).map((x) => x.signedUrl).filter(Boolean);
+}
+const euro = (v) => (v == null ? '—' : Number(v).toLocaleString('it-IT', { style: 'currency', currency: 'EUR' }));
+
+async function openScheda(w, dup) {
+  const urls = await signed(w.foto);
+  const titolo = [w.produttore, w.nome].filter(Boolean).join(' · ') || 'Vino non ancora identificato';
+  $('sh-title').textContent = titolo + (w.annata ? ` ${w.annata}` : '');
+  const ric = w.stato === 'completo';
+  setPill(ric ? 'g' : 'y', ric ? 'Scheda completa' : 'Da ricercare');
+  $('sh-photos').innerHTML = urls.map((u) => `<img src="${esc(u)}" alt="">`).join('');
+  const row = (k, v) => (v == null || v === '' ? '' : `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>`);
+  $('sh-info').innerHTML = `
+    <div class="prezzi">
+      <div><span>Al tavolo</span><b>${euro(w.prezzo_tavolo)}</b></div>
+      <div><span>Asporto</span><b>${euro(w.prezzo_asporto)}</b></div>
+    </div>
+    ${row('Codice a barre', w.barcode)}
+    ${row('Tipo', w.tipo)}${row('Denominazione', w.denominazione)}${row('Annata', w.annata)}
+    ${row('Vitigni', w.vitigni)}${row('Gradazione', w.gradazione != null ? w.gradazione + '%' : null)}
+    ${row('Regione', w.regione)}${row('Abbinamenti', w.abbinamenti)}${row('Descrizione', w.descrizione)}
+    ${row('Prezzo medio online', w.prezzo_medio_online != null ? euro(w.prezzo_medio_online) : null)}
+    ${ric ? '' : '<p class="note">Caratteristiche e prezzo verranno compilati dalla ricerca con Claude (fase 3).</p>'}
+    ${dup > 1 ? `<p class="note">⚠ Ci sono ${dup} articoli con questo codice: mostro il più recente.</p>` : ''}`;
+  $('sh-actions').innerHTML = '';
+  openSheet();
+}
+function openNotFound(code) {
+  $('sh-title').textContent = 'Non in catalogo';
+  setPill('r', 'Nuova');
+  $('sh-photos').innerHTML = '';
+  $('sh-info').innerHTML = `<div class="kv"><span>Codice a barre</span><b>${esc(code)}</b></div><p class="note">Questa bottiglia non è ancora stata acquisita.</p>`;
+  $('sh-actions').innerHTML = '';
+  addAction('Acquisiscila ora', 'big', () => { closeSheet(); setMode('acquisisci'); });
+  openSheet();
+}
+
+// ---------- scheda bottiglia dalla lista ----------
+let sheetOpen = false;
+function openSheet() { sheetOpen = true; $('sheet').classList.remove('hidden'); }
+function closeSheet() { sheetOpen = false; $('sheet').classList.add('hidden'); stillSince = now(); }
+$('sh-close').addEventListener('click', closeSheet);
+$('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
+function setPill(c, txt) { const p = $('sh-status'); p.className = 'pill ' + c; p.textContent = txt; }
+function addAction(label, cls, fn) {
+  const b = document.createElement('button'); b.className = cls; b.textContent = label; b.onclick = fn; $('sh-actions').append(b);
+}
+
+async function openBottle(b) {
+  const st = bottleStatus(b);
+  $('sh-title').textContent = `Bottiglia n° ${b.num}`;
+  setPill(st, { g: 'Completa', y: 'Manca il codice a barre', r: 'Da rifare', p: 'In corso' }[st]);
+  const missing = b.photos.filter((p) => !p.url && p.path).map((p) => p.path);
+  if (missing.length) {
+    const s = await sb.storage.from(BUCKET).createSignedUrls(missing, 3600);
+    (s.data || []).forEach((x) => { const p = b.photos.find((q) => q.path === x.path); if (p && x.signedUrl) p.url = x.signedUrl; });
+  }
+  $('sh-photos').innerHTML = b.photos.length
+    ? b.photos.map((p) => `<img src="${esc(p.url || '')}" class="${p.state}" alt="">`).join('')
+    : '<p class="note">Nessuna foto dell\'etichetta.</p>';
+  const problems = [];
+  if (b.error) problems.push('Salvataggio non riuscito: ' + b.error);
+  if (b.photos.some((p) => p.state === 'error')) problems.push('Una o più foto non sono state salvate.');
+  if (!b.photos.length) problems.push('Manca la foto dell\'etichetta.');
+  $('sh-info').innerHTML = `
+    <div class="kv"><span>Codice a barre</span><b>${b.barcode ? esc(b.barcode) : b.assente ? 'assente (salvata così)' : '—'}</b></div>
+    <div class="kv"><span>Foto</span><b>${b.photos.length}</b></div>
+    ${b.when ? `<div class="kv"><span>Acquisita</span><b>${b.when.toLocaleString('it-IT')}</b></div>` : ''}
+    ${problems.map((p) => `<p class="err">${esc(p)}</p>`).join('')}`;
+  $('sh-actions').innerHTML = '';
+  if (b.error && b.retryFn) addAction('Riprova a salvare', 'big', () => { const f = b.retryFn; b.retryFn = null; b.error = null; enqueue(b, f); closeSheet(); });
+  if (!b.barcode) addAction('Ripassa il codice a barre', 'big', () => focusBottle(b, 'Mostra il codice a barre'));
+  if (b.photos.length < 4) addAction(b.photos.length ? 'Aggiungi foto etichetta' : 'Fai la foto dell\'etichetta', 'big alt', () => focusBottle(b, "Inquadra l'etichetta"));
+  if (!b.barcode && !b.assente && b.photos.length) addAction('Senza codice: salva così', 'big alt', () => markAssente(b));
+  addAction('Elimina questa scansione', 'mid danger', () => deleteBottle(b));
+  openSheet();
+}
+
+function focusBottle(b, msg) {
+  if (mode !== 'acquisisci') setMode('acquisisci');
+  target = b; targetUntil = now() + 20000; armed = true; lastShotThumb = null;
+  closeSheet();
+  banner(`${msg} · bottiglia n° ${b.num}`, 'info', 2500);
+  renderList(); renderCurrent();
+}
+function markAssente(b) {
+  b.assente = true;
+  enqueue(b, async () => {
+    await ensureRow(b);
+    const { error } = await sb.from(TABLE).update({ barcode_assente: true }).eq('id', b.id);
+    if (error) throw error;
+  });
+  checkComplete(b); closeSheet(); renderAll(b);
+}
+async function deleteBottle(b) {
+  if (!confirm(`Eliminare la bottiglia n° ${b.num} e le sue foto? Non si può annullare.`)) return;
+  const paths = b.photos.map((p) => p.path);
+  if (b.created) {
+    if (paths.length) await sb.storage.from(BUCKET).remove(paths);
+    const { error } = await sb.from(TABLE).delete().eq('id', b.id);
+    if (error) { toast('Non eliminata: ' + error.message, 3000); return; }
+  }
+  bottles.splice(bottles.indexOf(b), 1);
+  if (current === b) current = null;
+  if (target === b) target = null;
+  closeSheet(); renderList(); renderCount(); renderCurrent();
+}
+
 // ---------- UI ----------
 function vibrate(p) { try { navigator.vibrate?.(p); } catch {} }
 let toastT;
@@ -380,43 +581,68 @@ function toast(msg, ms = 1500) {
   $('toast').textContent = msg; $('toast').classList.add('show');
   clearTimeout(toastT); toastT = setTimeout(() => $('toast').classList.remove('show'), ms);
 }
-function renderCount() { $('count').textContent = `${bottles.length} bottigli${bottles.length === 1 ? 'a' : 'e'}`; }
+let bannerT;
+function banner(msg, kind = 'info', ms = 1600) {
+  const el = $('banner'); el.textContent = msg; el.className = 'show ' + kind;
+  clearTimeout(bannerT); bannerT = setTimeout(() => { el.className = ''; }, ms);
+}
+function renderCount() {
+  const n = bottles.length, g = bottles.filter((b) => bottleStatus(b) === 'g').length;
+  $('count').textContent = `${n} bottigli${n === 1 ? 'a' : 'e'} · ${g} complete`;
+}
 function renderQueue() {
-  $('queue').textContent = pending ? `Salvataggio… (${pending})` : failed ? `⚠ ${failed} non salvate` : 'Tutto salvato';
+  const bad = bottles.filter((b) => bottleStatus(b) === 'r').length;
+  $('queue').textContent = pending ? `Salvataggio… (${pending})` : bad ? `⚠ ${bad} da rifare` : 'Tutto salvato';
 }
 function renderCurrent() {
-  if (!current) { $('current').textContent = ''; return; }
-  $('current').innerHTML = `Bottiglia ${bottles.length}: ` +
-    `<span class="${current.photos ? 'ok' : ''}">${current.photos} foto</span> · ` +
-    (current.barcode ? `<span class="ok">EAN ${current.barcode}</span>` : 'codice a barre: –');
+  if (mode === 'cerca') { $('current').textContent = 'Modalità ricerca: inquadra un codice a barre'; return; }
+  const b = target || current;
+  if (!b) { $('current').textContent = 'Pronto per la prima bottiglia'; return; }
+  $('current').innerHTML = (target ? '🎯 ' : '') + `Bottiglia n° ${b.num}: ` +
+    `<span class="${b.photos.length ? 'ok' : ''}">${b.photos.length} foto</span> · ` +
+    (b.barcode ? `<span class="ok">EAN ${esc(b.barcode)}</span>` : b.assente ? 'senza codice' : '<span class="warn">codice a barre mancante</span>');
 }
-function addThumb(b, blob) {
-  const d = document.createElement('div'); d.className = 't';
-  const img = document.createElement('img'); img.src = URL.createObjectURL(blob);
-  const lab = document.createElement('div'); lab.className = 'b';
-  d.append(img, lab); $('thumbs').prepend(d); b.thumbEl = d; renderThumb(b);
+function renderList() {
+  const list = $('list');
+  list.textContent = '';
+  for (const b of bottles) {
+    if (!b.el) {
+      b.el = document.createElement('button');
+      b.el.addEventListener('click', () => openBottle(b));
+    }
+    renderCard(b);
+    list.append(b.el);
+  }
 }
-function renderThumb(b) {
-  if (!b.thumbEl) return;
-  b.thumbEl.className = 't ' + (b.state === 'saved' ? 'saved' : b.state === 'error' ? 'error' : '');
-  b.thumbEl.querySelector('.b').textContent = b.barcode ? 'EAN ✓' : '';
+function renderCard(b) {
+  if (!b.el) return;
+  const st = bottleStatus(b);
+  const p = b.photos[0];
+  b.el.className = 'card ' + st + (b === target ? ' target' : '');
+  b.el.innerHTML = (p?.url ? `<img src="${esc(p.url)}" alt="">` : `<div class="noimg">${b.barcode ? '|||' : '?'}</div>`) +
+    `<span class="num">${b.num}</span><span class="tag">${{ g: '✓', y: 'no codice', r: 'rifare', p: '…' }[st]}</span>`;
 }
+function renderAll(b) { renderCard(b); renderCurrent(); renderCount(); renderQueue(); }
 
+// pulsanti
 video.addEventListener('click', () => {
-  if (!video.videoWidth || performance.now() < flashUntil) return;
+  if (mode !== 'acquisisci' || !video.videoWidth || now() < flashUntil) return;
   if (lastSample) lastShotThumb = lastSample.thumb;
   armed = false;
-  takeLabelPhoto(performance.now());
+  takeLabelPhoto(now());
 });
-$('btn-next').addEventListener('click', () => { forceNew = true; lastShotThumb = null; armed = true; $('current').textContent = 'Pronto per la prossima bottiglia'; vibrate(20); });
+$('btn-next').addEventListener('click', () => {
+  forceNew = true; target = null; lastShotThumb = null; armed = true;
+  $('current').textContent = 'Pronto per la prossima bottiglia'; vibrate(20);
+  renderList();
+});
 $('btn-bg').addEventListener('click', () => { bgThumb = prevThumb; toast('Sfondo memorizzato'); });
+document.querySelectorAll('#modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 
 // pannello regolazioni
 const sliders = { sharp: 's-sharp', still: 's-still', stable: 's-stable', newScene: 's-new', gap: 's-gap' };
 const labels = { sharp: 'v-sharp', still: 'v-still', stable: 'v-stable', newScene: 'v-new', gap: 'v-gap' };
-function syncSliders() {
-  for (const k in sliders) { $(sliders[k]).value = cfg[k]; $(labels[k]).textContent = cfg[k]; }
-}
+function syncSliders() { for (const k in sliders) { $(sliders[k]).value = cfg[k]; $(labels[k]).textContent = cfg[k]; } }
 for (const k in sliders) {
   $(sliders[k]).addEventListener('input', (e) => { cfg[k] = Number(e.target.value); $(labels[k]).textContent = cfg[k]; saveCfg(); });
 }
@@ -424,5 +650,9 @@ $('btn-settings').addEventListener('click', () => { syncSliders(); $('settings')
 $('btn-close-settings').addEventListener('click', () => $('settings').classList.add('hidden'));
 $('btn-reset').addEventListener('click', () => { cfg = { ...DEFAULTS }; saveCfg(); syncSliders(); });
 
+// aggiorna i colori (es. codice letto senza foto diventa rosso dopo la pausa)
+setInterval(() => { bottles.slice(0, 6).forEach(renderCard); renderQueue(); renderCount(); }, 1000);
+
 renderQueue();
+renderCurrent();
 init();

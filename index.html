@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#111111">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Caffedotto Vini – Scanner (prototipo)</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 
@@ -28,7 +28,7 @@
 <section id="start" class="screen hidden">
   <div class="login-box">
     <h1>Pronto</h1>
-    <p class="sub">Inquadra un'etichetta alla volta dentro il riquadro.<br>Poi gira la bottiglia verso il codice a barre.<br>Se non scatta da solo, tocca lo schermo.</p>
+    <p class="sub">Inquadra l'etichetta dentro il riquadro, poi gira la bottiglia verso il codice a barre.<br>Se non scatta da solo, tocca lo schermo.</p>
     <button id="btn-start" class="big">Avvia scanner</button>
     <button id="btn-logout" class="link">Esci</button>
   </div>
@@ -36,23 +36,45 @@
 
 <!-- SCANNER -->
 <section id="scanner" class="screen hidden">
-  <video id="video" playsinline muted autoplay></video>
-  <canvas id="overlay"></canvas>
+  <div id="cam">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
 
-  <div id="topbar">
-    <div id="count">0 bottiglie</div>
-    <div id="queue"></div>
-    <button id="btn-torch" class="icon hidden" title="Torcia">🔦</button>
-    <button id="btn-settings" class="icon" title="Regolazioni">⚙️</button>
+    <div id="topbar">
+      <div id="count">0 bottiglie</div>
+      <div id="queue"></div>
+      <button id="btn-torch" class="icon hidden" title="Torcia">🔦</button>
+      <button id="btn-settings" class="icon" title="Regolazioni">⚙️</button>
+    </div>
+
+    <div id="modes">
+      <button data-mode="acquisisci" class="on">📷 Acquisisci</button>
+      <button data-mode="cerca">🔍 Cerca bottiglia</button>
+    </div>
+    <div id="hint">Inquadra l'etichetta</div>
+    <div id="diag"></div>
+    <div id="banner"></div>
   </div>
 
-  <div id="hint">Inquadra l'etichetta</div>
-  <div id="diag"></div>
-
-  <div id="bottom">
+  <div id="tray">
     <div id="current"></div>
-    <div id="thumbs"></div>
+    <div id="list"></div>
+    <div class="legend"><span class="dot g"></span>etichetta + codice <span class="dot y"></span>solo etichetta <span class="dot r"></span>da rifare</div>
     <button id="btn-next" class="big">Nuova bottiglia</button>
+  </div>
+
+  <!-- scheda bottiglia -->
+  <div id="sheet" class="hidden">
+    <div class="sheet-box">
+      <div class="sheet-head">
+        <h2 id="sh-title">Bottiglia</h2>
+        <span id="sh-status" class="pill"></span>
+      </div>
+      <div id="sh-photos"></div>
+      <div id="sh-info"></div>
+      <div id="sh-actions"></div>
+      <button id="sh-close" class="big grey">Chiudi</button>
+    </div>
   </div>
 
   <div id="settings" class="hidden">
@@ -79,6 +101,6 @@
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js" defer></script>
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=6"></script>
 </body>
 </html>
