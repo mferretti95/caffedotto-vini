@@ -45,7 +45,8 @@ function setMode(m) {
   document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
   $('scanner').classList.toggle('mode-cerca', m === 'cerca');
   target = null;
-  banner(m === 'cerca' ? 'CERCA: inquadra il codice a barre' : 'ACQUISISCI: passa le bottiglie', 'info', 1800);
+  banner(m === 'cerca' ? 'CERCA: codice a barre o etichetta' : 'ACQUISISCI: passa le bottiglie', 'info', 1800);
+  armed = true; lastShotThumb = null;
   renderCurrent();
 }
 
@@ -170,6 +171,7 @@ async function loadNet() {
     if (!window.mobilenet) throw new Error('libreria non caricata');
     net = await window.mobilenet.load({ version: 2, alpha: 1.0 });
     netState = 'pronto';
+    loadIndex();
   } catch (e) { console.warn(e); netState = 'non disponibile'; }
   $('m-net').textContent = netState;
 }
@@ -188,6 +190,88 @@ async function labelScore() {
   const p2 = await net.classify(ncan, 20);
   const s1 = scoreOf(p1), s2 = scoreOf(p2);
   return s1 >= s2 ? { score: s1, top: p1[0]?.className } : { score: s2, top: p2[0]?.className };
+}
+
+// ---------- impronte delle etichette (ricerca per etichetta) ----------
+const SIM_SICURA = 0.75, SIM_MARGINE = 0.08, SIM_MIN = 0.60;
+const ecan = document.createElement('canvas'); ecan.width = ecan.height = 224;
+const ectx = ecan.getContext('2d');
+let index = [];            // [{aid, foto, vec}]
+let indexReady = false;
+async function embedCanvas(src) {
+  ectx.drawImage(src, 0, 0, 224, 224);
+  const t = net.infer(ecan, true);
+  const d = await t.data(); t.dispose();
+  let n = 0; for (const v of d) n += v * v; n = Math.sqrt(n) || 1;
+  return Float32Array.from(d, (v) => v / n);
+}
+function packEmb(v) {
+  let m = 0; for (const x of v) m = Math.max(m, Math.abs(x));
+  const b = new Int8Array(v.length); for (let i = 0; i < v.length; i++) b[i] = Math.round((v[i] / (m || 1)) * 127);
+  let str = ''; const u = new Uint8Array(b.buffer); for (let i = 0; i < u.length; i++) str += String.fromCharCode(u[i]);
+  return btoa(str);
+}
+function unpackEmb(s64) {
+  const bin = atob(s64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  const b = new Int8Array(u.buffer); let n = 0; for (const x of b) n += x * x; n = Math.sqrt(n) || 1;
+  return Float32Array.from(b, (x) => x / n);
+}
+function dot(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
+function searchIndex(vec) {
+  const best = new Map(); // articolo -> somiglianza massima fra le sue foto
+  for (const e of index) { const s = dot(vec, e.vec); if (!(best.get(e.aid) >= s)) best.set(e.aid, s); }
+  return [...best.entries()].map(([aid, sim]) => ({ aid, sim })).sort((a, b) => b.sim - a.sim);
+}
+async function selectAll(table, cols) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb.from(table).select(cols).range(from, from + 999);
+    if (error) throw error;
+    out.push(...data); if (data.length < 1000) break;
+  }
+  return out;
+}
+async function loadIndex() {
+  try {
+    const rows = await selectAll('vini_embeddings', 'articolo_id, foto, emb');
+    index = rows.map((r) => ({ aid: r.articolo_id, foto: r.foto, vec: unpackEmb(r.emb) }));
+    indexReady = true;
+    renderIndexState();
+    backfillEmbeddings();
+  } catch (e) { console.warn(e); $('m-index').textContent = 'errore: ' + (e.message || e); }
+}
+function renderIndexState(extra = '') {
+  $('m-index').textContent = `${new Set(index.map((e) => e.aid)).size} vini · ${index.length} foto${extra}`;
+}
+// calcola le impronte delle foto salvate prima (o scattate col filtro non pronto)
+let backfilling = false;
+async function backfillEmbeddings() {
+  if (backfilling || !net) return;
+  backfilling = true;
+  try {
+    const have = new Set(index.map((e) => e.foto));
+    const arts = await selectAll(TABLE, 'id, foto');
+    const todo = arts.flatMap((a) => (a.foto || []).filter((f) => !have.has(f)).map((f) => ({ aid: a.id, foto: f })));
+    for (let i = 0; i < todo.length; i++) {
+      renderIndexState(` · impronte ${i}/${todo.length}`);
+      const { aid, foto } = todo[i];
+      try {
+        const dl = await sb.storage.from(BUCKET).download(foto);
+        if (dl.error) continue;
+        const bmp = await createImageBitmap(dl.data);
+        const vec = await embedCanvas(bmp); bmp.close?.();
+        await saveEmbedding(aid, foto, vec);
+      } catch (e) { console.warn(e); }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  } catch (e) { console.warn(e); }
+  backfilling = false;
+  renderIndexState();
+}
+async function saveEmbedding(aid, foto, vec) {
+  const { error } = await sb.from('vini_embeddings').upsert({ articolo_id: aid, foto, emb: packEmb(vec) }, { onConflict: 'foto', ignoreDuplicates: true });
+  if (error) throw error;
+  if (!index.some((e) => e.foto === foto)) index.push({ aid, foto, vec });
 }
 
 // ---------- codici a barre ----------
@@ -337,6 +421,8 @@ async function takeLabelPhoto(t) {
   lastEvent = t;
   flashUntil = t + 600;
   vibrate(60);
+  let vec = null;
+  try { if (net) vec = await embedCanvas(cropCanvas()); } catch (e) { console.warn(e); }
   const blob = await captureJpeg();
   const photo = { path: `${b.id}/${Date.now()}.jpg`, url: URL.createObjectURL(blob), state: 'pending' };
   b.photos.push(photo); b.lastPhotoAt = t;
@@ -352,6 +438,7 @@ async function takeLabelPhoto(t) {
     const u = await sb.from(TABLE).update({ foto }).eq('id', b.id);
     if (u.error) throw u.error;
     photo.state = 'saved';
+    if (vec) { try { await saveEmbedding(b.id, photo.path, vec); renderIndexState(); } catch (e) { console.warn(e); } }
   });
   checkComplete(b);
 }
@@ -403,6 +490,16 @@ async function loadHistory() {
 }
 
 // ---------- JPEG compresso (max ~100 KB) ----------
+function cropCanvas() {
+  const r = guideRectVideo();
+  const padX = r.w * 0.12, padY = r.h * 0.12;
+  const sx = Math.max(0, r.x - padX), sy = Math.max(0, r.y - padY);
+  const sw = Math.min(video.videoWidth - sx, r.w + 2 * padX), sh = Math.min(video.videoHeight - sy, r.h + 2 * padY);
+  const k = Math.min(1, 448 / Math.max(sw, sh));
+  const c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+  c.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
 async function captureJpeg() {
   const r = guideRectVideo();
   const padX = r.w * 0.12, padY = r.h * 0.12;
@@ -445,8 +542,18 @@ function loop(t) {
 
     let hint;
     if (mode === 'cerca') {
-      hint = 'Inquadra il codice a barre';
-      $('diag').textContent = '';
+      hint = 'Inquadra il codice a barre o l\'etichetta';
+      const okS = sharp >= cfg.sharp;
+      const rejected = rejectThumb && t - rejectAt < 1500 && thumbDiff(thumb, rejectThumb) < cfg.newScene;
+      $('diag').textContent = net ? (indexReady ? `Catalogo: ${$('m-index').textContent}` : 'Carico le impronte…') : 'Carico il riconoscimento etichette…';
+      if (!okS) hint = 'Avvicina / metti a fuoco';
+      else if (!stable) hint = 'Tieni ferma la bottiglia';
+      else if (rejected) hint = 'Etichetta non riconosciuta · prova il codice a barre';
+      else if (armed && net && indexReady && !classifying && t > flashUntil && !lookingUp) {
+        classifying = true; armed = false; lastShotThumb = thumb;
+        hint = 'Cerco l\'etichetta…';
+        findByLabel(thumb).catch((e) => console.warn(e)).finally(() => { classifying = false; });
+      }
     } else {
       const okS = sharp >= cfg.sharp, okM = stable, okD = armed && diffBg >= cfg.newScene;
       // dopo uno scarto riprova solo se l'inquadratura cambia o dopo 1,2 s
@@ -522,10 +629,58 @@ async function lookup(code) {
   if (lastLookup.code === code && t - lastLookup.at < 4000) return;
   lastLookup = { code, at: t };
   vibrate([30, 40, 30]);
+  lookingUp = true; setTimeout(() => { lookingUp = false; }, 1500);
   const { data, error } = await sb.from(TABLE).select('*').eq('barcode', code).order('created_at', { ascending: false });
   if (error) { toast('Errore ricerca: ' + error.message, 3000); return; }
   if (!data.length) { openNotFound(code); return; }
   openScheda(data[0], data.length);
+}
+
+let lookingUp = false;
+async function findByLabel(shot) {
+  const res = await labelScore();
+  lastVerdict = res;
+  if (res.score * 100 < cfg.filter) { rejectThumb = shot; rejectAt = now(); return; }
+  const vec = await embedCanvas(cropCanvas());
+  const hits = searchIndex(vec);
+  const [a, b2] = hits;
+  if (!a || a.sim < SIM_MIN) {
+    rejectThumb = shot; rejectAt = now();
+    banner('Etichetta non riconosciuta · prova il codice a barre', 'warn', 1800);
+    return;
+  }
+  if (sheetOpen || mode !== 'cerca') return;
+  vibrate([30, 40, 30]);
+  if (a.sim >= SIM_SICURA && (!b2 || a.sim - b2.sim >= SIM_MARGINE)) {
+    const { data, error } = await sb.from(TABLE).select('*').eq('id', a.aid).single();
+    if (error) { toast('Errore: ' + error.message, 3000); return; }
+    openScheda(data, 1, `Riconosciuta dall'etichetta (somiglianza ${Math.round(a.sim * 100)}%)`);
+  } else {
+    openCandidates(hits.filter((h) => h.sim >= SIM_MIN - 0.05).slice(0, 3));
+  }
+}
+async function openCandidates(hits) {
+  const { data, error } = await sb.from(TABLE).select('*').in('id', hits.map((h) => h.aid));
+  if (error) { toast('Errore: ' + error.message, 3000); return; }
+  const rows = hits.map((h) => ({ ...data.find((d) => d.id === h.aid), sim: h.sim })).filter((r) => r.id);
+  const thumbs = await signed(rows.map((r) => (r.foto || [])[0]).filter(Boolean));
+  let ti = 0;
+  $('sh-title').textContent = 'Quale di queste?';
+  setPill('y', 'Da confermare');
+  $('sh-photos').innerHTML = '';
+  $('sh-info').innerHTML = '<p class="note">L\'etichetta somiglia a più bottiglie del catalogo (per esempio annate diverse). Scegli quella giusta.</p>';
+  $('sh-actions').innerHTML = '';
+  for (const r of rows) {
+    const url = (r.foto || [])[0] ? thumbs[ti++] : null;
+    const nome = [r.produttore, r.nome].filter(Boolean).join(' · ') || `Non ancora identificata${r.barcode ? ' · EAN ' + r.barcode : ''}`;
+    const btn = document.createElement('button');
+    btn.className = 'cand';
+    btn.innerHTML = `${url ? `<img src="${esc(url)}" alt="">` : '<div class="noimg">?</div>'}<span><b>${esc(nome)}${r.annata ? ' ' + esc(r.annata) : ''}</b><small>somiglianza ${Math.round(r.sim * 100)}% · tavolo ${euro(r.prezzo_tavolo)}</small></span>`;
+    btn.onclick = () => openScheda(r, 1, `Scelta fra ${rows.length} simili`);
+    $('sh-actions').append(btn);
+  }
+  addAction('Nessuna di queste', 'big grey', closeSheet);
+  openSheet();
 }
 
 async function signed(paths) {
@@ -535,7 +690,7 @@ async function signed(paths) {
 }
 const euro = (v) => (v == null ? '—' : Number(v).toLocaleString('it-IT', { style: 'currency', currency: 'EUR' }));
 
-async function openScheda(w, dup) {
+async function openScheda(w, dup, via) {
   const urls = await signed(w.foto);
   const titolo = [w.produttore, w.nome].filter(Boolean).join(' · ') || 'Vino non ancora identificato';
   $('sh-title').textContent = titolo + (w.annata ? ` ${w.annata}` : '');
@@ -554,7 +709,8 @@ async function openScheda(w, dup) {
     ${row('Regione', w.regione)}${row('Abbinamenti', w.abbinamenti)}${row('Descrizione', w.descrizione)}
     ${row('Prezzo medio online', w.prezzo_medio_online != null ? euro(w.prezzo_medio_online) : null)}
     ${ric ? '' : '<p class="note">Caratteristiche e prezzo verranno compilati dalla ricerca con Claude (fase 3).</p>'}
-    ${dup > 1 ? `<p class="note">⚠ Ci sono ${dup} articoli con questo codice: mostro il più recente.</p>` : ''}`;
+    ${dup > 1 ? `<p class="note">⚠ Ci sono ${dup} articoli con questo codice: mostro il più recente.</p>` : ''}
+    ${via ? `<p class="note">${esc(via)}</p>` : ''}`;
   $('sh-actions').innerHTML = '';
   openSheet();
 }
@@ -660,7 +816,7 @@ function renderQueue() {
   $('queue').textContent = pending ? `Salvataggio… (${pending})` : bad ? `⚠ ${bad} da rifare` : 'Tutto salvato';
 }
 function renderCurrent() {
-  if (mode === 'cerca') { $('current').textContent = 'Modalità ricerca: inquadra un codice a barre'; return; }
+  if (mode === 'cerca') { $('current').textContent = 'Ricerca: inquadra il codice a barre oppure l\'etichetta'; return; }
   const b = target || current;
   if (!b) { $('current').textContent = 'Pronto per la prima bottiglia'; return; }
   $('current').innerHTML = (target ? '🎯 ' : '') + `Bottiglia n° ${b.num}: ` +
