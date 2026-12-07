@@ -915,6 +915,21 @@ $('btn-reset').addEventListener('click', () => { cfg = { ...DEFAULTS }; saveCfg(
 // aggiorna i colori (es. codice letto senza foto diventa rosso dopo la pausa)
 setInterval(() => { bottles.slice(0, 6).forEach(renderCard); renderQueue(); renderCount(); }, 1000);
 
+// ---------- app installabile ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn(e));
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+let installEvt = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (!standalone) $('btn-install').classList.remove('hidden'); });
+$('btn-install').addEventListener('click', async () => {
+  if (!installEvt) return;
+  installEvt.prompt();
+  const r = await installEvt.userChoice;
+  if (r.outcome === 'accepted') $('btn-install').classList.add('hidden');
+  installEvt = null;
+});
+addEventListener('appinstalled', () => { $('btn-install').classList.add('hidden'); toast('App installata ✓'); });
+if (!standalone && /iphone|ipad|ipod/i.test(navigator.userAgent)) $('ios-install').classList.remove('hidden');
+
 renderQueue();
 renderCurrent();
 init();
