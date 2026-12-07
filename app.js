@@ -451,7 +451,7 @@ async function showDuplicate(b, ex, motivo) {
     ${ex.when || ex.created_at ? `<div class="kv"><span>Acquisito il</span><b>${new Date(ex.created_at).toLocaleString('it-IT')}</b></div>` : ''}`;
   $('sh-actions').innerHTML = '';
   addAction('Scarta questa scansione', 'big', () => { discardBottle(b); closeSheet(); banner('Scansione scartata · passa la prossima', 'info'); });
-  addAction('Unisci le foto a quello esistente', 'big alt', () => { mergeInto(b, ex); closeSheet(); banner('Foto aggiunte all'articolo esistente', 'ok'); });
+  addAction('Unisci le foto a quello esistente', 'big alt', () => { mergeInto(b, ex); closeSheet(); banner("Foto aggiunte all'articolo esistente", 'ok'); });
   addAction('È un vino diverso: tienila', 'big grey', () => { closeSheet(); });
   openSheet();
 }
