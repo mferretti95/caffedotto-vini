@@ -111,7 +111,7 @@ const T = 20;                 // lato miniatura per confronto scene (A/T deve es
 const acan = document.createElement('canvas'); acan.width = A; acan.height = A;
 const actx = acan.getContext('2d', { willReadFrequently: true });
 let prevThumb = null, lastShotThumb = null, bgThumb = null, bgTimer = 0;
-let stillSince = 0, lastSample = null;
+let stillSince = 0, lastSample = null, armed = true;
 
 function sample() {
   const r = guideRectVideo();
@@ -331,10 +331,12 @@ function loop(now) {
     let hint = "Inquadra l'etichetta";
     if (sharp < cfg.sharp) hint = 'Avvicina / metti a fuoco';
     else if (!stable) hint = 'Tieni ferma la bottiglia';
-    const okS = sharp >= cfg.sharp, okM = stable, okD = diffLast >= cfg.newScene && diffBg >= cfg.newScene;
-    $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Nuova ${Math.min(diffLast, diffBg).toFixed(0)} ${okD ? '✓' : '✗'}`;
+    // dopo uno scatto si riarma solo quando l'inquadratura cambia molto (bottiglia tolta o girata)
+    if (diffLast >= cfg.newScene) armed = true;
+    const okS = sharp >= cfg.sharp, okM = stable, okD = armed && diffBg >= cfg.newScene;
+    $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Pronto ${okD ? '✓' : '✗'} (${Math.min(diffLast, diffBg).toFixed(0)})`;
     if (okS && okM && okD && now > flashUntil) {
-      lastShotThumb = thumb;
+      lastShotThumb = thumb; armed = false;
       takeLabelPhoto(now);
     } else if (!okD && okS && okM && now > flashUntil) hint = 'Etichetta già acquisita · passa oltre';
     if (now < flashUntil) hint = 'Etichetta acquisita ✓';
@@ -402,9 +404,10 @@ function renderThumb(b) {
 video.addEventListener('click', () => {
   if (!video.videoWidth || performance.now() < flashUntil) return;
   if (lastSample) lastShotThumb = lastSample.thumb;
+  armed = false;
   takeLabelPhoto(performance.now());
 });
-$('btn-next').addEventListener('click', () => { forceNew = true; lastShotThumb = null; $('current').textContent = 'Pronto per la prossima bottiglia'; vibrate(20); });
+$('btn-next').addEventListener('click', () => { forceNew = true; lastShotThumb = null; armed = true; $('current').textContent = 'Pronto per la prossima bottiglia'; vibrate(20); });
 $('btn-bg').addEventListener('click', () => { bgThumb = prevThumb; toast('Sfondo memorizzato'); });
 
 // pannello regolazioni
