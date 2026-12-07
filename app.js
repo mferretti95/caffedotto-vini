@@ -158,8 +158,10 @@ const thumbDiff = (a, b) => {
 // Classi ImageNet tipiche di bottiglie ed etichette; persone e stanze non ci rientrano.
 const LABEL_CLASSES = ['wine bottle', 'red wine', 'beer bottle', 'pop bottle', 'water bottle', 'whiskey jug', 'water jug',
   'pill bottle', 'packet', 'carton', 'menu', 'book jacket', 'envelope', 'comic book', 'crossword', 'web site',
-  'lotion', 'sunscreen', 'perfume', 'hair spray', 'beer glass', 'goblet', 'eggnog', 'cocktail shaker', 'corkscrew', 'wine'];
-let net = null, netState = 'caricamento…', classifying = false, rejectThumb = null, lastVerdict = null;
+  'lotion', 'sunscreen', 'perfume', 'hair spray', 'beer glass', 'goblet', 'eggnog', 'cocktail shaker', 'corkscrew', 'wine',
+  // etichette fotografate in piano vengono spesso scambiate per queste:
+  'doormat', 'brass', 'prayer rug', 'binder', 'notebook', 'beaker'];
+let net = null, netState = 'caricamento…', classifying = false, rejectThumb = null, rejectAt = 0, lastVerdict = null;
 const ncan = document.createElement('canvas'); ncan.width = ncan.height = 224;
 const nctx = ncan.getContext('2d');
 async function loadNet() {
@@ -447,7 +449,8 @@ function loop(t) {
       $('diag').textContent = '';
     } else {
       const okS = sharp >= cfg.sharp, okM = stable, okD = armed && diffBg >= cfg.newScene;
-      const rejected = rejectThumb && thumbDiff(thumb, rejectThumb) < cfg.newScene;
+      // dopo uno scarto riprova solo se l'inquadratura cambia o dopo 1,2 s
+      const rejected = rejectThumb && t - rejectAt < 1200 && thumbDiff(thumb, rejectThumb) < cfg.newScene;
       const v = lastVerdict ? ` · Etichetta ${Math.round(lastVerdict.score * 100)}% ${lastVerdict.score * 100 >= cfg.filter ? '✓' : '✗'}` : '';
       $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Pronto ${okD ? '✓' : '✗'}${v}`;
       hint = target ? `Completa la bottiglia n° ${target.num}` : "Inquadra l'etichetta";
@@ -470,7 +473,7 @@ function loop(t) {
             if (res.score * 100 >= cfg.filter) {
               rejectThumb = null;
               if (!sheetOpen && mode === 'acquisisci' && now() > flashUntil) { lastShotThumb = shot; armed = false; takeLabelPhoto(now()); }
-            } else rejectThumb = shot;
+            } else { rejectThumb = shot; rejectAt = now(); }
           }).catch((e) => console.warn(e)).finally(() => { classifying = false; });
         }
       } else if (!okD && okS && okM && t > flashUntil) hint = 'Etichetta presa · gira verso il codice';
