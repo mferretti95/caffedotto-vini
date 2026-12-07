@@ -107,7 +107,7 @@ function guideRectVideo() {
 
 // ---------- analisi immagine (nitidezza + stabilità) ----------
 const A = 160;                // lato del campione per nitidezza
-const T = 24;                 // lato miniatura per confronto scene
+const T = 20;                 // lato miniatura per confronto scene (A/T deve essere intero)
 const acan = document.createElement('canvas'); acan.width = A; acan.height = A;
 const actx = acan.getContext('2d', { willReadFrequently: true });
 let prevThumb = null, lastShotThumb = null, bgThumb = null, bgTimer = 0;
