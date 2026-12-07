@@ -87,9 +87,6 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .kv span { color: #aaa; }
 .kv b { text-align: right; }
 .prezzi { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 4px; }
-.prezzi div { background: #222; border-radius: 12px; padding: 12px; text-align: center; }
-.prezzi span { display: block; color: #aaa; font-size: 14px; }
-.prezzi b { font-size: 26px; }
 .note { color: #bbb; font-size: 14px; }
 #sh-actions { display: flex; flex-direction: column; gap: 10px; }
 
@@ -110,3 +107,13 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .cand span { display: flex; flex-direction: column; gap: 4px; }
 .cand b { font-size: 17px; }
 .cand small { color: #bbb; font-size: 14px; }
+
+/* prezzi: consigliato + vendita */
+.pbox { background: #222; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 4px; text-align: center; }
+.pbox > span { color: #aaa; font-size: 14px; }
+.pbox .peff { font-size: 28px; }
+.pbox small { color: #bbb; font-size: 13px; }
+.pbox .pstato { color: #facc15; font-weight: 700; }
+.pin { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #bbb; margin-top: 6px; }
+.pin input { font-size: 20px; padding: 10px; border-radius: 10px; border: 1px solid #444; background: #111; color: #fff; text-align: center; width: 100%; }
+.preset { background: none; color: #93c5fd; text-decoration: underline; font-size: 14px; padding: 4px; }

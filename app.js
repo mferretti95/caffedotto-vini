@@ -675,7 +675,7 @@ async function openCandidates(hits) {
     const nome = [r.produttore, r.nome].filter(Boolean).join(' · ') || `Non ancora identificata${r.barcode ? ' · EAN ' + r.barcode : ''}`;
     const btn = document.createElement('button');
     btn.className = 'cand';
-    btn.innerHTML = `${url ? `<img src="${esc(url)}" alt="">` : '<div class="noimg">?</div>'}<span><b>${esc(nome)}${r.annata ? ' ' + esc(r.annata) : ''}</b><small>somiglianza ${Math.round(r.sim * 100)}% · tavolo ${euro(r.prezzo_tavolo)}</small></span>`;
+    btn.innerHTML = `${url ? `<img src="${esc(url)}" alt="">` : '<div class="noimg">?</div>'}<span><b>${esc(nome)}${r.annata ? ' ' + esc(r.annata) : ''}</b><small>somiglianza ${Math.round(r.sim * 100)}% · tavolo ${euro(r.prezzo_tavolo ?? r.prezzo_consigliato_tavolo)}</small></span>`;
     btn.onclick = () => openScheda(r, 1, `Scelta fra ${rows.length} simili`);
     $('sh-actions').append(btn);
   }
@@ -699,10 +699,7 @@ async function openScheda(w, dup, via) {
   $('sh-photos').innerHTML = urls.map((u) => `<img src="${esc(u)}" alt="">`).join('');
   const row = (k, v) => (v == null || v === '' ? '' : `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>`);
   $('sh-info').innerHTML = `
-    <div class="prezzi">
-      <div><span>Al tavolo</span><b>${euro(w.prezzo_tavolo)}</b></div>
-      <div><span>Asporto</span><b>${euro(w.prezzo_asporto)}</b></div>
-    </div>
+    <div class="prezzi">${prezzoBox(w, 'tavolo', 'Al tavolo')}${prezzoBox(w, 'asporto', 'Asporto')}</div>
     ${row('Codice a barre', w.barcode)}
     ${row('Tipo', w.tipo)}${row('Denominazione', w.denominazione)}${row('Annata', w.annata)}
     ${row('Vitigni', w.vitigni)}${row('Gradazione', w.gradazione != null ? w.gradazione + '%' : null)}
@@ -712,7 +709,51 @@ async function openScheda(w, dup, via) {
     ${dup > 1 ? `<p class="note">⚠ Ci sono ${dup} articoli con questo codice: mostro il più recente.</p>` : ''}
     ${via ? `<p class="note">${esc(via)}</p>` : ''}`;
   $('sh-actions').innerHTML = '';
+  bindPrezzi(w);
   openSheet();
+}
+
+// prezzo di vendita: se vuoto vale il consigliato
+function prezzoBox(w, k, label) {
+  const cons = w['prezzo_consigliato_' + k], scelto = w['prezzo_' + k];
+  const eff = scelto ?? cons;
+  return `<div class="pbox" data-k="${k}">
+    <span>${label}</span>
+    <b class="peff">${euro(eff)}</b>
+    <small class="pstato">${scelto != null ? 'scelto da te' : cons != null ? 'consigliato' : 'nessun prezzo'}</small>
+    <small>Consigliato: ${euro(cons)}</small>
+    <label class="pin">Prezzo di vendita €
+      <input type="number" inputmode="decimal" min="0" step="0.5" value="${scelto ?? ''}" placeholder="${cons ?? ''}">
+    </label>
+    <button class="preset ${scelto != null ? '' : 'hidden'}">↺ usa il consigliato</button>
+  </div>`;
+}
+function bindPrezzi(w) {
+  document.querySelectorAll('#sh-info .pbox').forEach((box) => {
+    const k = box.dataset.k, input = box.querySelector('input'), reset = box.querySelector('.preset');
+    const save = async (val) => {
+      const patch = { ['prezzo_' + k]: val };
+      const altro = k === 'tavolo' ? 'asporto' : 'tavolo';
+      patch.prezzo_manuale = val != null || w['prezzo_' + altro] != null;
+      const { error } = await sb.from(TABLE).update(patch).eq('id', w.id);
+      if (error) { toast('Prezzo non salvato: ' + error.message, 3000); return; }
+      w['prezzo_' + k] = val; w.prezzo_manuale = patch.prezzo_manuale;
+      const cons = w['prezzo_consigliato_' + k];
+      box.querySelector('.peff').textContent = euro(val ?? cons);
+      box.querySelector('.pstato').textContent = val != null ? 'scelto da te' : cons != null ? 'consigliato' : 'nessun prezzo';
+      reset.classList.toggle('hidden', val == null);
+      toast(val != null ? `Prezzo ${k} salvato: ${euro(val)}` : `Prezzo ${k}: torna al consigliato`);
+    };
+    input.addEventListener('change', () => {
+      const v = input.value.trim().replace(',', '.');
+      if (v === '') return save(null);
+      const n = Math.round(Number(v) * 100) / 100;
+      if (!(n >= 0)) { toast('Prezzo non valido'); return; }
+      save(n);
+    });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+    reset.addEventListener('click', () => { input.value = ''; save(null); });
+  });
 }
 function openNotFound(code) {
   $('sh-title').textContent = 'Non in catalogo';
