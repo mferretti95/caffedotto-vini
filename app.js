@@ -12,8 +12,9 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------- regolazioni ----------
-const DEFAULTS = { sharp: 35, still: 10, stable: 350, newScene: 14, gap: 3 };
-const CFG_KEY = 'vini_cfg_v3';
+const DEFAULTS = { sharp: 35, still: 10, stable: 350, newScene: 14, gap: 5 };
+const BARCODE_WINDOW = 12000; // ms: il codice si aggancia all'ultima bottiglia senza codice
+const CFG_KEY = 'vini_cfg_v4';
 let cfg = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(CFG_KEY) || '{}') };
 const saveCfg = () => localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
 
@@ -231,6 +232,8 @@ function needNewBottle(t, barcode) {
 function activeBottle(t, barcode) {
   if (target && t < targetUntil) return target;
   if (target) { target = null; }
+  // codice a barre dopo la foto dell'etichetta: stessa bottiglia, anche se è passato qualche secondo
+  if (barcode && current && !forceNew && !current.barcode && current.photos.length && t - current.lastPhotoAt < BARCODE_WINDOW) return current;
   if (needNewBottle(t, barcode)) newBottle();
   return current;
 }
@@ -285,16 +288,19 @@ function onBarcode(code, pts) {
 
 let flashUntil = 0;
 async function takeLabelPhoto(t) {
-  let b = activeBottle(t);
-  // dopo il codice a barre la foto successiva è una bottiglia nuova (salvo bottiglia scelta dalla lista)
-  if (b !== target && b.barcode && b.photos.length && t - b.barcodeAt > 1200) b = newBottle();
+  let b;
+  if (target && t < targetUntil) b = target;
+  // foto del retro scattata mentre si legge il codice: stessa bottiglia
+  else if (current && current.barcode && t - current.barcodeAt <= 2500) b = current;
+  // altrimenti: dopo una bottiglia completa la prossima etichetta apre una bottiglia nuova (forceNew)
+  else b = activeBottle(t);
   if (b.photos.length >= 4) return;
   lastEvent = t;
   flashUntil = t + 600;
   vibrate(60);
   const blob = await captureJpeg();
   const photo = { path: `${b.id}/${Date.now()}.jpg`, url: URL.createObjectURL(blob), state: 'pending' };
-  b.photos.push(photo);
+  b.photos.push(photo); b.lastPhotoAt = t;
   if (b === target) targetUntil = t + 20000;
   renderAll(b);
   enqueue(b, async () => {
