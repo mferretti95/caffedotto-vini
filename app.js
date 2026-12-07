@@ -407,6 +407,85 @@ function onBarcode(code, pts) {
   if (!b.photos.length) banner(`Codice letto · ora inquadra l'etichetta`, 'info');
   checkComplete(b);
   renderAll(b);
+  checkDuplicateBarcode(b, code);
+}
+
+// ---------- articolo già esistente (doppioni in acquisizione) ----------
+const SIM_DOPPIONE = 0.80;
+async function checkDuplicateBarcode(b, code) {
+  if (b.dupHandled) return;
+  const { data, error } = await sb.from(TABLE).select('*').eq('barcode', code).neq('id', b.id).order('created_at').limit(1);
+  if (error || !data.length) return;
+  showDuplicate(b, data[0], `Stesso codice a barre ${code}`);
+}
+function checkDuplicateLabel(b, vec) {
+  if (b.dupHandled || !indexReady) return;
+  const hits = searchIndex(vec).filter((h) => h.aid !== b.id && !bottles.some((x) => x.id === h.aid && x.dupOf));
+  const [a, b2] = hits;
+  if (!a || a.sim < SIM_DOPPIONE || (b2 && a.sim - b2.sim < SIM_MARGINE)) return;
+  // se nel frattempo arriva il codice a barre decide lui; altrimenti avviso dopo 3 s
+  setTimeout(async () => {
+    if (b.barcode || b.dupHandled || !bottles.includes(b)) return;
+    const { data } = await sb.from(TABLE).select('*').eq('id', a.aid).single();
+    if (data) showDuplicate(b, data, `Etichetta molto simile (${Math.round(a.sim * 100)}%)`);
+  }, 3000);
+}
+let dupQueue = [];
+async function showDuplicate(b, ex, motivo) {
+  if (b.dupHandled) return;
+  if (sheetOpen) { dupQueue.push([b, ex, motivo]); return; }
+  b.dupHandled = true;
+  vibrate([300, 100, 300]);
+  banner(`⚠ ARTICOLO GIÀ ESISTENTE`, 'warn', 2500);
+  const exB = bottles.find((x) => x.id === ex.id);
+  const urls = await signed(ex.foto);
+  const nome = [ex.produttore, ex.nome].filter(Boolean).join(' · ') || (exB ? `Bottiglia n° ${exB.num}` : 'Articolo già acquisito');
+  $('sh-title').textContent = 'Articolo già esistente';
+  setPill('y', 'Doppione?');
+  $('sh-photos').innerHTML = urls.map((u) => `<img src="${esc(u)}" alt="">`).join('');
+  $('sh-info').innerHTML = `
+    <p class="dup">La bottiglia n° ${b.num} che stai acquisendo sembra già in catalogo.<br><small>${esc(motivo)}</small></p>
+    <div class="kv"><span>Già in catalogo</span><b>${esc(nome)}${ex.annata ? ' ' + esc(ex.annata) : ''}</b></div>
+    <div class="kv"><span>Codice a barre</span><b>${esc(ex.barcode || '—')}</b></div>
+    <div class="kv"><span>Prezzo al tavolo</span><b>${euro(ex.prezzo_tavolo ?? ex.prezzo_consigliato_tavolo)}</b></div>
+    ${ex.when || ex.created_at ? `<div class="kv"><span>Acquisito il</span><b>${new Date(ex.created_at).toLocaleString('it-IT')}</b></div>` : ''}`;
+  $('sh-actions').innerHTML = '';
+  addAction('Scarta questa scansione', 'big', () => { discardBottle(b); closeSheet(); banner('Scansione scartata · passa la prossima', 'info'); });
+  addAction('Unisci le foto a quello esistente', 'big alt', () => { mergeInto(b, ex); closeSheet(); banner('Foto aggiunte all'articolo esistente', 'ok'); });
+  addAction('È un vino diverso: tienila', 'big grey', () => { closeSheet(); });
+  openSheet();
+}
+function dropFromList(b) {
+  const i = bottles.indexOf(b); if (i >= 0) bottles.splice(i, 1);
+  if (current === b) { current = null; forceNew = true; }
+  if (target === b) target = null;
+  b.dupOf = true;
+  renderList(); renderCount(); renderCurrent(); renderQueue();
+}
+function discardBottle(b) {
+  enqueue(b, async () => {
+    if (b.created) { const { error } = await sb.from(TABLE).delete().eq('id', b.id); if (error) throw error; }
+    index = index.filter((e) => e.aid !== b.id);
+  });
+  dropFromList(b);
+}
+function mergeInto(b, ex) {
+  enqueue(b, async () => {
+    const paths = b.photos.filter((p) => p.state === 'saved').map((p) => p.path);
+    const { data, error } = await sb.from(TABLE).select('foto, barcode').eq('id', ex.id).single();
+    if (error) throw error;
+    const patch = { foto: [...new Set([...(data.foto || []), ...paths])] };
+    if (!data.barcode && b.barcode) patch.barcode = b.barcode;
+    const u = await sb.from(TABLE).update(patch).eq('id', ex.id);
+    if (u.error) throw u.error;
+    const e2 = await sb.from('vini_embeddings').update({ articolo_id: ex.id }).eq('articolo_id', b.id);
+    if (e2.error) throw e2.error;
+    if (b.created) { const d = await sb.from(TABLE).delete().eq('id', b.id); if (d.error) throw d.error; }
+    index.forEach((e) => { if (e.aid === b.id) e.aid = ex.id; });
+    const exB = bottles.find((x) => x.id === ex.id);
+    if (exB) { exB.photos.push(...b.photos.filter((p) => p.state === 'saved')); if (patch.barcode) exB.barcode = patch.barcode; renderCard(exB); }
+  });
+  dropFromList(b);
 }
 
 let flashUntil = 0;
@@ -426,6 +505,7 @@ async function takeLabelPhoto(t) {
   const blob = await captureJpeg();
   const photo = { path: `${b.id}/${Date.now()}.jpg`, url: URL.createObjectURL(blob), state: 'pending' };
   b.photos.push(photo); b.lastPhotoAt = t;
+  if (vec && b.photos.length === 1 && !b.barcode) checkDuplicateLabel(b, vec);
   if (b === target) targetUntil = t + 20000;
   renderAll(b);
   enqueue(b, async () => {
@@ -768,7 +848,11 @@ function openNotFound(code) {
 // ---------- scheda bottiglia dalla lista ----------
 let sheetOpen = false;
 function openSheet() { sheetOpen = true; $('sheet').classList.remove('hidden'); }
-function closeSheet() { sheetOpen = false; $('sheet').classList.add('hidden'); stillSince = now(); }
+function closeSheet() {
+  sheetOpen = false; $('sheet').classList.add('hidden'); stillSince = now();
+  const next = dupQueue.shift();
+  if (next) setTimeout(() => showDuplicate(...next), 300);
+}
 $('sh-close').addEventListener('click', closeSheet);
 $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
 function setPill(c, txt) { const p = $('sh-status'); p.className = 'pill ' + c; p.textContent = txt; }

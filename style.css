@@ -117,3 +117,7 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .pin { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #bbb; margin-top: 6px; }
 .pin input { font-size: 20px; padding: 10px; border-radius: 10px; border: 1px solid #444; background: #111; color: #fff; text-align: center; width: 100%; }
 .preset { background: none; color: #93c5fd; text-decoration: underline; font-size: 14px; padding: 4px; }
+
+/* avviso doppione */
+.dup { background: #854d0e; color: #fff; border-radius: 12px; padding: 12px; font-weight: 700; font-size: 17px; }
+.dup small { font-weight: 400; color: #fde68a; }
