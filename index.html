@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <title>Caffedotto Vini – Scanner (prototipo)</title>
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
 
@@ -34,7 +34,7 @@
 <section id="start" class="screen hidden">
   <div class="login-box">
     <h1>Pronto</h1>
-    <p class="sub">Inquadra l'etichetta dentro il riquadro, poi gira la bottiglia verso il codice a barre.<br>Se non scatta da solo, tocca lo schermo.</p>
+    <p class="sub">Premi <b>Avvia scan</b>, inquadra l'etichetta nella cornice verticale, poi il codice a barre in quella orizzontale.<br>Tocca l'immagine per mettere a fuoco.</p>
     <button id="btn-start" class="big">Avvia scanner</button>
     <button id="btn-install" class="big alt hidden">📲 Installa l'app sul telefono</button>
     <p id="ios-install" class="sub hidden">Per installarla su iPhone: tocca <b>Condividi</b> ⬆️ in Safari, poi <b>Aggiungi alla schermata Home</b>.</p>
@@ -95,6 +95,7 @@
       <div>Filtro etichette: <b id="m-net">caricamento…</b></div>
       <div>Ultimo controllo: <b id="m-top">–</b></div>
       <div>Impronte etichette: <b id="m-index">–</b></div>
+      <div>Lista condivisa: <b id="m-sync">–</b></div>
     </div>
     <label>Filtro etichette: punteggio minimo % (0 = spento) <span id="v-filter"></span><input id="s-filter" type="range" min="0" max="80" step="1"></label>
     <label>Nitidezza minima <span id="v-sharp"></span><input id="s-sharp" type="range" min="5" max="400" step="5"></label>
@@ -115,6 +116,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js" defer></script>
-<script type="module" src="app.js?v=19"></script>
+<script type="module" src="app.js?v=20"></script>
 </body>
 </html>

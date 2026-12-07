@@ -151,10 +151,25 @@ function mapper() {
 function guideRect() {
   const r = camBox();
   // sotto barra, modalità e indicazioni (≈170 px), sopra il banner (≈70 px)
-  const top = 120, bottom = 74;
-  const w = Math.min(r.width * 0.74, 480), h = Math.max(120, Math.min(r.height - top - bottom, w * 1.15));
-  return { x: (r.width - w) / 2, y: top + Math.max(0, (r.height - top - bottom - h) / 2), w, h };
+  // etichetta: rettangolo verticale (come l'etichetta di una bottiglia)
+  const top = 120, bottom = 74, avail = Math.max(140, r.height - top - bottom);
+  const h = avail, w = Math.min(r.width * 0.72, h * 0.62);
+  return { x: (r.width - w) / 2, y: top + (avail - h) / 2, w, h };
 }
+// codice a barre: rettangolo orizzontale più piccolo, al centro
+function barcodeRect() {
+  const r = camBox();
+  const w = Math.min(r.width * 0.78, 380), h = w * 0.42;
+  return { x: (r.width - w) / 2, y: Math.max(120, (r.height - h) / 2), w, h };
+}
+function screenRectToVideo(g) {
+  const m = mapper();
+  const [x1, y1] = m.toVideo(g.x, g.y), [x2, y2] = m.toVideo(g.x + g.w, g.y + g.h);
+  const cx = (v, max) => Math.max(0, Math.min(max, v));
+  const x = cx(x1, video.videoWidth), y = cx(y1, video.videoHeight);
+  return { x, y, w: cx(x2, video.videoWidth) - x, h: cx(y2, video.videoHeight) - y };
+}
+const wantsBarcodeFrame = () => mode === 'acquisisci' && (step === 'scelta' || step === 'codice');
 function guideRectVideo() {
   const g = guideRect(), m = mapper();
   const [x1, y1] = m.toVideo(g.x, g.y), [x2, y2] = m.toVideo(g.x + g.w, g.y + g.h);
@@ -321,7 +336,7 @@ async function saveEmbedding(aid, foto, vec) {
 
 // ---------- codici a barre ----------
 let detector = null, zxReader = null, zxCanvas = null, zxCtx = null, lastBarcodeScan = 0, barcodeBusy = false;
-let barcodeBox = null;
+let barcodeBox = null, zxTurn = 0;
 
 async function setupBarcode() {
   if ('BarcodeDetector' in window) {
@@ -336,13 +351,14 @@ async function setupBarcode() {
   const Z = window.ZXing;
   const hints = new Map();
   hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E]);
+  hints.set(Z.DecodeHintType.TRY_HARDER, true);
   zxReader = new Z.MultiFormatReader(); zxReader.setHints(hints);
   zxCanvas = document.createElement('canvas'); zxCtx = zxCanvas.getContext('2d', { willReadFrequently: true });
   $('m-reader').textContent = 'ZXing';
 }
 
 async function scanBarcode(now) {
-  if (barcodeBusy || now - lastBarcodeScan < (detector ? 120 : 300)) return;
+  if (barcodeBusy || now - lastBarcodeScan < (detector ? 120 : 220)) return;
   lastBarcodeScan = now; barcodeBusy = true;
   try {
     if (detector) {
@@ -355,13 +371,22 @@ async function scanBarcode(now) {
       }
     } else if (zxReader) {
       const Z = window.ZXing;
-      const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
-      zxCanvas.width = Math.round(video.videoWidth * scale); zxCanvas.height = Math.round(video.videoHeight * scale);
-      zxCtx.drawImage(video, 0, 0, zxCanvas.width, zxCanvas.height);
+      // iPhone: un tentativo sul ritaglio della cornice del codice ad alta risoluzione (barre più nitide),
+      // uno sull'inquadratura intera, alternati
+      zxTurn = (zxTurn + 1) % 3;
+      let src;
+      if (zxTurn < 2) {
+        const k = barcodeRect(), padX = k.w * 0.25, padY = k.h * 0.6;
+        src = screenRectToVideo({ x: k.x - padX, y: k.y - padY, w: k.w + 2 * padX, h: k.h + 2 * padY });
+      } else src = { x: 0, y: 0, w: video.videoWidth, h: video.videoHeight };
+      if (src.w < 20 || src.h < 20) throw new Error('ritaglio vuoto');
+      const scale = Math.min(zxTurn < 2 ? 2 : 1, (zxTurn < 2 ? 1100 : 900) / Math.max(src.w, src.h));
+      zxCanvas.width = Math.round(src.w * scale); zxCanvas.height = Math.round(src.h * scale);
+      zxCtx.drawImage(video, src.x, src.y, src.w, src.h, 0, 0, zxCanvas.width, zxCanvas.height);
       try {
         const lum = new Z.HTMLCanvasElementLuminanceSource(zxCanvas);
         const r = zxReader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(lum)));
-        const rp = (r.getResultPoints() || []).map((p) => [p.getX() / scale, p.getY() / scale]);
+        const rp = (r.getResultPoints() || []).map((p) => [src.x + p.getX() / scale, src.y + p.getY() / scale]);
         let pts;
         if (rp.length >= 2) {
           const xs = rp.map((p) => p[0]), ys = rp.map((p) => p[1]);
@@ -421,7 +446,8 @@ function newBottle() {
   return current;
 }
 function makeBottle(o) {
-  return { photos: [], barcode: null, barcodeAt: 0, assente: false, error: null, chain: Promise.resolve(), el: null, announced: false, num: nextNum++, ...o };
+  return { photos: [], barcode: null, barcodeAt: 0, assente: false, error: null, chain: Promise.resolve(), el: null, announced: false,
+    num: nextNum++, when: new Date(), localAt: now(), ops: 0, ...o };
 }
 function checkComplete(b) {
   if (!b.announced && b.photos.length && (b.barcode || b.assente)) {
@@ -450,7 +476,8 @@ function renderSteps() {
   const row = (...els) => { const d = document.createElement('div'); d.className = 'row'; d.append(...els); return d; };
   const n = scanB ? ` n° ${scanB.num}` : '';
   if (step === 'attesa') box.append(btn('▶ Avvia scan', 'big start', () => startScan()));
-  else if (step === 'etichetta') box.append(note(`Inquadra l'etichetta${n}: scatta da sola (o tocca lo schermo)`), btn('Annulla', 'mid', cancelScan));
+  else if (step === 'etichetta') box.append(note(`Inquadra l'etichetta${n} nella cornice: scatta da sola · tocca l'immagine per mettere a fuoco`),
+    row(btn('Annulla', 'mid', cancelScan), btn('📸 Scatta ora', 'big', manualShot)));
   else if (step === 'scelta') box.append(
     btn('📷 Scannerizza barcode', 'big', () => setStep('codice')),
     btn('✓ Completa senza codice', 'big alt', completeWithout),
@@ -545,6 +572,7 @@ function dropFromList(b) {
   if (current === b) { current = null; forceNew = true; }
   if (target === b) target = null;
   if (scanB === b) goIdle();
+  droppedIds.add(b.id);
   b.dupOf = true;
   renderList(); renderCount(); renderCurrent(); renderQueue();
 }
@@ -567,6 +595,7 @@ function mergeInto(b, ex) {
     const e2 = await sb.from('vini_embeddings').update({ articolo_id: ex.id }).eq('articolo_id', b.id);
     if (e2.error) throw e2.error;
     if (b.created) { const d = await sb.from(TABLE).delete().eq('id', b.id); if (d.error) throw d.error; }
+    notifyChange(ex.id);
     index.forEach((e) => { if (e.aid === b.id) e.aid = ex.id; });
     const exB = bottles.find((x) => x.id === ex.id);
     if (exB) { exB.photos.push(...b.photos.filter((p) => p.state === 'saved')); if (patch.barcode) exB.barcode = patch.barcode; renderCard(exB); }
@@ -617,40 +646,137 @@ async function ensureRow(b) {
 // coda sequenziale per bottiglia: 3 tentativi, poi errore visibile
 let pending = 0;
 function enqueue(b, fn) {
-  pending++; renderQueue();
+  pending++; b.ops = (b.ops || 0) + 1; renderQueue();
   b.chain = b.chain.then(async () => {
     let last;
     for (let attempt = 0; attempt < 3; attempt++) {
-      try { await fn(); b.error = null; return; }
+      try { await fn(); b.error = null; notifyChange(b.id); return; }
       catch (e) { last = e; console.warn(e); await new Promise((r) => setTimeout(r, 1500 * (attempt + 1))); }
     }
     b.error = (last && (last.message || last.error || String(last))) || 'errore sconosciuto';
     b.retryFn = fn;
-  }).finally(() => { pending--; renderAll(b); });
+  }).finally(() => { pending--; b.ops--; renderAll(b); });
+}
+
+// ---------- lista condivisa e aggiornata live fra più telefoni ----------
+// Ogni telefono avvisa gli altri (canale Realtime "broadcast", nessuna modifica al database)
+// e, per sicurezza, rilegge la lista ogni 10-30 s. Così tutti vedono le stesse bottiglie.
+const SEL = 'id, created_at, barcode, barcode_assente, foto';
+const droppedIds = new Set();      // scartate/eliminate qui: non farle ricomparire
+let chan = null, chanLive = false, syncTimer = null, syncing = false, wantFull = false, lastFull = 0;
+const pendingSync = new Set();
+function setupSync() {
+  try {
+    chan = sb.channel('vini-lista', { config: { broadcast: { self: false } } });
+    chan.on('broadcast', { event: 'cambio' }, ({ payload }) => {
+      (payload?.ids || []).forEach((id) => pendingSync.add(id));
+      scheduleSync(250);
+    }).subscribe((st) => { chanLive = st === 'SUBSCRIBED'; renderSyncState(); });
+  } catch (e) { console.warn('realtime', e); }
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && now() - lastFull > (chanLive ? 30000 : 10000)) scheduleSync(0, true);
+  }, 2000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleSync(300, true); });
+}
+function renderSyncState() { const el = $('m-sync'); if (el) el.textContent = chanLive ? 'live ✓' : 'ogni 10 s'; }
+function notifyChange(...ids) {
+  if (!chan || !ids.length) return;
+  try { chan.send({ type: 'broadcast', event: 'cambio', payload: { ids } }).catch?.(() => {}); } catch {}
+}
+function scheduleSync(delay = 0, full = false) {
+  if (full) wantFull = true;
+  clearTimeout(syncTimer); syncTimer = setTimeout(runSync, delay);
+}
+async function runSync() {
+  if (syncing) { syncTimer = setTimeout(runSync, 600); return; }
+  syncing = true;
+  try {
+    if (wantFull) { wantFull = false; pendingSync.clear(); await syncAll(); }
+    else if (pendingSync.size) { const ids = [...pendingSync]; pendingSync.clear(); await syncIds(ids); }
+  } catch (e) { console.warn('sync', e); }
+  syncing = false;
+}
+async function syncAll() {
+  const { data, error } = await sb.from(TABLE).select(SEL).order('created_at', { ascending: false }).limit(60);
+  if (error) throw error;
+  lastFull = now();
+  const ids = new Set(data.map((r) => r.id));
+  const oldest = data.length === 60 ? new Date(data[data.length - 1].created_at) : null;
+  const gone = bottles.filter((b) => b.created && !ids.has(b.id) && (!oldest || b.when >= oldest)).map((b) => b.id);
+  await applyRows(data, gone);
+}
+async function syncIds(ids) {
+  const { data, error } = await sb.from(TABLE).select(SEL).in('id', ids);
+  if (error) throw error;
+  const got = new Set(data.map((r) => r.id));
+  await applyRows(data, ids.filter((id) => !got.has(id)));
+}
+// fonde le righe del database con la lista di questo telefono, senza toccare il lavoro in corso qui
+async function applyRows(rows, goneIds = []) {
+  const changed = [];
+  for (const r of rows) {
+    if (droppedIds.has(r.id)) continue;
+    let b = bottles.find((x) => x.id === r.id);
+    if (!b) {
+      b = makeBottle({
+        id: r.id, created: true, barcode: r.barcode, assente: r.barcode_assente, announced: true,
+        photos: (r.foto || []).map((p) => ({ path: p, state: 'saved' })), when: new Date(r.created_at), localAt: 0,
+      });
+      bottles.push(b); changed.push(b.id); continue;
+    }
+    if (b.ops || b.error) continue; // salvataggi in corso (o da riprovare) qui: vince la versione di questo telefono
+    let diff = false;
+    if ((r.barcode || null) !== (b.barcode || null)) { b.barcode = r.barcode; diff = true; }
+    if (!!r.barcode_assente !== !!b.assente) { b.assente = r.barcode_assente; diff = true; }
+    const have = new Set(b.photos.map((p) => p.path));
+    const add = (r.foto || []).filter((p) => !have.has(p));
+    if (add.length) { b.photos.push(...add.map((p) => ({ path: p, state: 'saved' }))); diff = true; }
+    if (b.photos.length && (b.barcode || b.assente)) b.announced = true;
+    if (diff) changed.push(b.id);
+  }
+  let removed = 0;
+  for (const id of goneIds) {
+    const b = bottles.find((x) => x.id === id);
+    // non togliere una bottiglia appena creata qui (il database potrebbe non averla ancora mostrata)
+    if (!b || b === scanB || b.ops || (b.localAt && now() - b.localAt < 20000)) continue;
+    bottles.splice(bottles.indexOf(b), 1); removed++;
+    index = index.filter((e) => e.aid !== id);
+    if (target === b) target = null;
+  }
+  if (!changed.length && !removed) return;
+  bottles.sort((a, b) => b.when - a.when);
+  [...bottles].reverse().forEach((b, i) => { b.num = i + 1; });
+  nextNum = bottles.length + 1;
+  await signThumbs();
+  renderList(); renderCount(); renderCurrent(); renderSteps();
+  if (changed.length) refreshEmbeddings(changed);
+}
+async function signThumbs() {
+  const need = bottles.map((b) => b.photos[0]).filter((p) => p && !p.url && p.path);
+  if (!need.length) return;
+  try {
+    const s = await sb.storage.from(BUCKET).createSignedUrls(need.map((p) => p.path), 3600);
+    (Array.isArray(s.data) ? s.data : []).forEach((x) => { const p = need.find((q) => q.path === x.path); if (p && x.signedUrl) p.url = x.signedUrl; });
+  } catch (e) { console.warn(e); }
+}
+// impronte delle etichette salvate da altri telefoni: servono a riconoscere i doppioni anche qui
+async function refreshEmbeddings(ids) {
+  if (!indexReady) return;
+  try {
+    const { data, error } = await sb.from('vini_embeddings').select('articolo_id, foto, emb').in('articolo_id', ids);
+    if (error) throw error;
+    for (const r of data) {
+      const e = index.find((x) => x.foto === r.foto);
+      if (e) e.aid = r.articolo_id; else index.push({ aid: r.articolo_id, foto: r.foto, vec: unpackEmb(r.emb) });
+    }
+    renderIndexState();
+  } catch (e) { console.warn(e); }
 }
 
 // ---------- storico da Supabase ----------
 async function loadHistory() {
-  const { data, error } = await sb.from(TABLE)
-    .select('id, created_at, barcode, barcode_assente, foto').order('created_at', { ascending: false }).limit(60);
-  if (error) { toast('Storico non caricato: ' + error.message, 3000); return; }
-  const known = new Set(bottles.map((b) => b.id));
-  const rows = data.filter((r) => !known.has(r.id));
-  const paths = rows.map((r) => (r.foto || [])[0]).filter(Boolean);
-  const urls = {};
-  if (paths.length) {
-    const s = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
-    (s.data || []).forEach((x) => { if (x.signedUrl) urls[x.path] = x.signedUrl; });
-  }
-  const old = rows.map((r) => makeBottle({
-    id: r.id, created: true, barcode: r.barcode, assente: r.barcode_assente, announced: true,
-    photos: (r.foto || []).map((p) => ({ path: p, url: urls[p], state: 'saved' })),
-    when: new Date(r.created_at),
-  }));
-  bottles.push(...old);
-  [...bottles].reverse().forEach((b, i) => { b.num = i + 1; }); // numerazione dal più vecchio
-  nextNum = bottles.length + 1;
-  renderList(); renderCount(); renderCurrent();
+  try { await syncAll(); } catch (e) { toast('Storico non caricato: ' + (e.message || e), 3000); }
+  setupSync();
 }
 
 // ---------- JPEG compresso (max ~100 KB) ----------
@@ -780,6 +906,21 @@ function draw(t) {
     octx.strokeStyle = flashing ? (blink ? '#22ff66' : '#16a34a') : 'rgba(255,255,255,0.75)';
     roundRect(g.x, g.y, g.w, g.h, 18); octx.stroke();
     if (flashing) { octx.fillStyle = 'rgba(34,255,102,0.12)'; roundRect(g.x, g.y, g.w, g.h, 18); octx.fill(); }
+  } else if (wantsBarcodeFrame()) {
+    const k = barcodeRect();
+    octx.lineWidth = 3; octx.strokeStyle = 'rgba(255,255,255,0.85)';
+    roundRect(k.x, k.y, k.w, k.h, 12); octx.stroke();
+    // linea centrale tipo "mirino" per allineare le barre
+    octx.lineWidth = 2; octx.strokeStyle = 'rgba(239,68,68,0.8)';
+    octx.beginPath(); octx.moveTo(k.x + 10, k.y + k.h / 2); octx.lineTo(k.x + k.w - 10, k.y + k.h / 2); octx.stroke();
+  } else if (mode === 'cerca') {
+    octx.lineWidth = 2; octx.strokeStyle = 'rgba(255,255,255,0.45)'; octx.setLineDash([10, 8]);
+    roundRect(g.x, g.y, g.w, g.h, 18); octx.stroke(); octx.setLineDash([]);
+  }
+  if (focusMark && t < focusMark.until) {
+    const s = 34 + 10 * Math.max(0, (focusMark.until - t - 600) / 300);
+    octx.lineWidth = 2; octx.strokeStyle = '#facc15';
+    octx.strokeRect(focusMark.x - s, focusMark.y - s, 2 * s, 2 * s);
   }
   if (barcodeBox && t < barcodeBox.until) {
     const m = mapper();
@@ -1015,6 +1156,7 @@ async function deleteBottle(b) {
   if (current === b) current = null;
   if (target === b) target = null;
   if (scanB === b) goIdle();
+  droppedIds.add(b.id); notifyChange(b.id);
   closeSheet(); renderList(); renderCount(); renderCurrent();
 }
 
@@ -1049,6 +1191,8 @@ function renderCurrent() {
 function renderList() {
   const list = $('list');
   list.textContent = '';
+  // numeri sempre consecutivi, dal più vecchio (uguali su tutti i telefoni)
+  [...bottles].reverse().forEach((b, i) => { b.num = i + 1; }); nextNum = bottles.length + 1;
   for (const b of bottles) {
     if (!b.el) {
       b.el = document.createElement('button');
@@ -1069,14 +1213,50 @@ function renderCard(b) {
 function renderAll(b) { renderCard(b); renderCurrent(); renderCount(); renderQueue(); }
 
 // pulsanti
-video.addEventListener('click', () => {
-  // immagine ferma: il tocco riavvia la fotocamera invece di scattare
+// tocco sull'immagine = metti a fuoco in quel punto (se il telefono lo permette)
+let focusMark = null, focusBackT = null, focusTipShown = false;
+video.addEventListener('click', (e) => {
+  // immagine ferma: il tocco riavvia la fotocamera
   if (video.paused || !video.videoWidth || track?.readyState === 'ended' || now() - lastFrameAt > 1500) { lastRestart = 0; restartCamera(true); return; }
-  if (mode !== 'acquisisci' || step !== 'etichetta' || now() < flashUntil) return;
+  const box = camBox();
+  focusAt(e.clientX - box.left, e.clientY - box.top);
+});
+async function focusAt(sx, sy) {
+  focusMark = { x: sx, y: sy, until: now() + 900 };
+  stillSince = now(); confirmOk = null; // dopo la messa a fuoco si riparte da capo con il controllo
+  const caps = track?.getCapabilities ? track.getCapabilities() : {};
+  const [vx, vy] = mapper().toVideo(sx, sy);
+  const pt = { x: Math.max(0, Math.min(1, vx / video.videoWidth)), y: Math.max(0, Math.min(1, vy / video.videoHeight)) };
+  const adv = {};
+  if ('pointsOfInterest' in caps || navigator.mediaDevices.getSupportedConstraints?.().pointsOfInterest) adv.pointsOfInterest = [pt];
+  const modes = caps.focusMode || [];
+  if (modes.includes('single-shot')) adv.focusMode = 'single-shot';
+  else if (modes.includes('continuous')) adv.focusMode = 'continuous';
+  if ((caps.exposureMode || []).includes('single-shot') && adv.pointsOfInterest) adv.exposureMode = 'single-shot';
+  let ok = false;
+  if (Object.keys(adv).length) {
+    try {
+      // per far ripartire l'autofocus su alcuni telefoni serve prima "manual"
+      if (modes.includes('manual') && adv.focusMode) { try { await track.applyConstraints({ advanced: [{ focusMode: 'manual' }] }); } catch {} }
+      await track.applyConstraints({ advanced: [adv] }); ok = true;
+    } catch (err) { console.warn('fuoco', err); }
+  }
+  vibrate(15);
+  if (ok && adv.focusMode === 'single-shot') {
+    clearTimeout(focusBackT);
+    focusBackT = setTimeout(() => { track?.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}); }, 4000);
+  }
+  if (!ok && !focusTipShown) {
+    focusTipShown = true;
+    toast('Questo telefono non lascia scegliere il punto di fuoco al browser: tieni la bottiglia a 20–30 cm e lascia che metta a fuoco da solo', 4500);
+  }
+}
+function manualShot() {
+  if (mode !== 'acquisisci' || step !== 'etichetta' || now() < flashUntil || !video.videoWidth) return;
   if (lastSample) lastShotThumb = lastSample.thumb;
   armed = false;
   takeLabelPhoto(now());
-});
+}
 $('btn-bg').addEventListener('click', () => { bgThumb = prevThumb; toast('Sfondo memorizzato'); });
 document.querySelectorAll('#modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 

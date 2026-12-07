@@ -129,3 +129,6 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 /* avviso doppione */
 .dup { background: #854d0e; color: #fff; border-radius: 12px; padding: 12px; font-weight: 700; font-size: 17px; }
 .dup small { font-weight: 400; color: #fde68a; }
+
+/* le scritte sopra l'immagine non devono intercettare il tocco per la messa a fuoco */
+#hint, #diag { pointer-events: none; }
