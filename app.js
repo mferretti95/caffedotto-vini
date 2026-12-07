@@ -12,9 +12,9 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------- regolazioni ----------
-const DEFAULTS = { sharp: 35, still: 10, stable: 350, newScene: 14, gap: 5 };
+const DEFAULTS = { sharp: 35, still: 10, stable: 350, newScene: 14, gap: 5, filter: 20 };
 const BARCODE_WINDOW = 12000; // ms: il codice si aggancia all'ultima bottiglia senza codice
-const CFG_KEY = 'vini_cfg_v4';
+const CFG_KEY = 'vini_cfg_v5';
 let cfg = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(CFG_KEY) || '{}') };
 const saveCfg = () => localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
 
@@ -78,6 +78,7 @@ async function startScanner() {
   });
   resizeOverlay();
   await setupBarcode();
+  loadNet();
   loadHistory();
   requestAnimationFrame(loop);
 }
@@ -152,6 +153,40 @@ const thumbDiff = (a, b) => {
   const off = (ma - mb) / a.length; // compensa l'esposizione automatica
   let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i] - off); return s / a.length;
 };
+
+// ---------- filtro "è un'etichetta?" (MobileNet, gira nel telefono) ----------
+// Classi ImageNet tipiche di bottiglie ed etichette; persone e stanze non ci rientrano.
+const LABEL_CLASSES = ['wine bottle', 'red wine', 'beer bottle', 'pop bottle', 'water bottle', 'whiskey jug', 'water jug',
+  'pill bottle', 'packet', 'carton', 'menu', 'book jacket', 'envelope', 'comic book', 'crossword', 'web site',
+  'lotion', 'sunscreen', 'perfume', 'hair spray', 'beer glass', 'goblet', 'eggnog', 'cocktail shaker', 'corkscrew', 'wine'];
+let net = null, netState = 'caricamento…', classifying = false, rejectThumb = null, lastVerdict = null;
+const ncan = document.createElement('canvas'); ncan.width = ncan.height = 224;
+const nctx = ncan.getContext('2d');
+async function loadNet() {
+  try {
+    for (let i = 0; i < 100 && !(window.mobilenet && window.tf); i++) await new Promise((r) => setTimeout(r, 100));
+    if (!window.mobilenet) throw new Error('libreria non caricata');
+    net = await window.mobilenet.load({ version: 2, alpha: 1.0 });
+    netState = 'pronto';
+  } catch (e) { console.warn(e); netState = 'non disponibile'; }
+  $('m-net').textContent = netState;
+}
+function scoreOf(preds) {
+  let s = 0;
+  for (const p of preds) if (LABEL_CLASSES.some((c) => p.className.includes(c))) s += p.probability;
+  return s;
+}
+async function labelScore() {
+  // ritaglio del riquadro + inquadratura intera: vale il punteggio più alto
+  const r = guideRectVideo();
+  nctx.drawImage(video, r.x, r.y, r.w, r.h, 0, 0, 224, 224);
+  const p1 = await net.classify(ncan, 20);
+  const side = Math.min(video.videoWidth, video.videoHeight);
+  nctx.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2, side, side, 0, 0, 224, 224);
+  const p2 = await net.classify(ncan, 20);
+  const s1 = scoreOf(p1), s2 = scoreOf(p2);
+  return s1 >= s2 ? { score: s1, top: p1[0]?.className } : { score: s2, top: p2[0]?.className };
+}
 
 // ---------- codici a barre ----------
 let detector = null, zxReader = null, zxCanvas = null, zxCtx = null, lastBarcodeScan = 0, barcodeBusy = false;
@@ -412,13 +447,32 @@ function loop(t) {
       $('diag').textContent = '';
     } else {
       const okS = sharp >= cfg.sharp, okM = stable, okD = armed && diffBg >= cfg.newScene;
-      $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Pronto ${okD ? '✓' : '✗'}`;
+      const rejected = rejectThumb && thumbDiff(thumb, rejectThumb) < cfg.newScene;
+      const v = lastVerdict ? ` · Etichetta ${Math.round(lastVerdict.score * 100)}% ${lastVerdict.score * 100 >= cfg.filter ? '✓' : '✗'}` : '';
+      $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Pronto ${okD ? '✓' : '✗'}${v}`;
       hint = target ? `Completa la bottiglia n° ${target.num}` : "Inquadra l'etichetta";
       if (!okS) hint = 'Avvicina / metti a fuoco';
       else if (!okM) hint = 'Tieni ferma la bottiglia';
       if (okS && okM && okD && t > flashUntil) {
-        lastShotThumb = thumb; armed = false;
-        takeLabelPhoto(t);
+        if (cfg.filter <= 0 || netState === 'non disponibile') {
+          lastShotThumb = thumb; armed = false;
+          takeLabelPhoto(t);
+        } else if (!net) {
+          hint = 'Carico il filtro etichette… (tocca per scattare)';
+        } else if (rejected) {
+          hint = 'Non sembra un\'etichetta · tocca per scattare';
+        } else if (!classifying) {
+          classifying = true;
+          const shot = thumb;
+          labelScore().then((res) => {
+            lastVerdict = res;
+            $('m-top').textContent = `${res.top || '–'} (${Math.round(res.score * 100)}%)`;
+            if (res.score * 100 >= cfg.filter) {
+              rejectThumb = null;
+              if (!sheetOpen && mode === 'acquisisci' && now() > flashUntil) { lastShotThumb = shot; armed = false; takeLabelPhoto(now()); }
+            } else rejectThumb = shot;
+          }).catch((e) => console.warn(e)).finally(() => { classifying = false; });
+        }
       } else if (!okD && okS && okM && t > flashUntil) hint = 'Etichetta presa · gira verso il codice';
       if (t < flashUntil) hint = 'Etichetta acquisita ✓';
       const b = target || current;
@@ -648,8 +702,8 @@ $('btn-bg').addEventListener('click', () => { bgThumb = prevThumb; toast('Sfondo
 document.querySelectorAll('#modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 
 // pannello regolazioni
-const sliders = { sharp: 's-sharp', still: 's-still', stable: 's-stable', newScene: 's-new', gap: 's-gap' };
-const labels = { sharp: 'v-sharp', still: 'v-still', stable: 'v-stable', newScene: 'v-new', gap: 'v-gap' };
+const sliders = { sharp: 's-sharp', still: 's-still', stable: 's-stable', newScene: 's-new', gap: 's-gap', filter: 's-filter' };
+const labels = { sharp: 'v-sharp', still: 'v-still', stable: 'v-stable', newScene: 'v-new', gap: 'v-gap', filter: 'v-filter' };
 function syncSliders() { for (const k in sliders) { $(sliders[k]).value = cfg[k]; $(labels[k]).textContent = cfg[k]; } }
 for (const k in sliders) {
   $(sliders[k]).addEventListener('input', (e) => { cfg[k] = Number(e.target.value); $(labels[k]).textContent = cfg[k]; saveCfg(); });
