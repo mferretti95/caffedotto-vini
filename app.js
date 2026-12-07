@@ -56,26 +56,70 @@ const overlay = $('overlay');
 const octx = overlay.getContext('2d');
 let track = null, torchOn = false;
 
+async function openCamera() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+  track = stream.getVideoTracks()[0];
+  try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  if (caps.torch) $('btn-torch').classList.remove('hidden');
+  torchOn = false;
+  // se il sistema interrompe la fotocamera, la riapriamo
+  track.addEventListener('ended', () => restartCamera(true));
+  track.addEventListener('mute', () => setTimeout(() => { if (track?.muted) restartCamera(true); }, 1500));
+  lastFrameAt = now();
+}
+
+// ---------- controllo "immagine bloccata" ----------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const withTimeout = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error('timeout'); })]);
+let lastFrameAt = 0, lastVT = -1, lastLoopAt = 0, lastRestart = 0, restarting = false;
+if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+  const onFrame = () => { lastFrameAt = now(); video.requestVideoFrameCallback(onFrame); };
+  video.requestVideoFrameCallback(onFrame);
+}
+async function restartCamera(hard = false) {
+  if (restarting || document.visibilityState !== 'visible') return;
+  restarting = true; lastRestart = now();
+  try {
+    if (!hard) { try { await video.play(); } catch {} await sleep(700); }
+    if (hard || now() - lastFrameAt > 1000 || track?.readyState === 'ended') {
+      video.srcObject?.getTracks().forEach((tr) => tr.stop());
+      await openCamera();
+      toast('Fotocamera riavviata', 1500);
+    }
+  } catch (e) { toast('Fotocamera non disponibile: ' + (e.message || e) + ' · tocca per riprovare', 4000); }
+  finally { restarting = false; lastFrameAt = now(); lastRestart = now(); stillSince = now(); }
+}
+function watchdog(t) {
+  // fotogrammi nuovi? (requestVideoFrameCallback o, in mancanza, il tempo del video)
+  if (video.currentTime !== lastVT) { lastVT = video.currentTime; if (!('requestVideoFrameCallback' in video)) lastFrameAt = t; }
+  // se è stata la pagina a fermarsi (telefono impegnato), non è colpa della fotocamera
+  if (t - lastLoopAt > 500) lastFrameAt = Math.max(lastFrameAt, t);
+  lastLoopAt = t;
+  if (!restarting && document.visibilityState === 'visible' && t - lastRestart > 6000 &&
+      (video.paused || track?.readyState === 'ended' || t - lastFrameAt > 2000)) restartCamera();
+}
+
 async function startScanner() {
   show('scanner');
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-    });
-    video.srcObject = stream;
-    await video.play();
-    track = stream.getVideoTracks()[0];
-    try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
-    const caps = track.getCapabilities ? track.getCapabilities() : {};
-    if (caps.torch) $('btn-torch').classList.remove('hidden');
+    await openCamera();
   } catch (err) {
     toast('Fotocamera non disponibile: ' + err.message, 4000);
     return;
   }
   try { await navigator.wakeLock?.request('screen'); } catch {}
   document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'visible') { try { await navigator.wakeLock?.request('screen'); } catch {} }
+    if (document.visibilityState === 'visible') {
+      try { await navigator.wakeLock?.request('screen'); } catch {}
+      lastFrameAt = now(); lastRestart = 0;
+      setTimeout(() => { if (video.paused || track?.readyState === 'ended' || now() - lastFrameAt > 1200) restartCamera(); }, 800);
+    }
   });
   resizeOverlay();
   await setupBarcode();
@@ -301,7 +345,7 @@ async function scanBarcode(now) {
   lastBarcodeScan = now; barcodeBusy = true;
   try {
     if (detector) {
-      const res = await detector.detect(video);
+      const res = await withTimeout(detector.detect(video), 1500);
       if (res.length) {
         const b = res[0];
         const pts = b.cornerPoints?.length ? b.cornerPoints.map((p) => [p.x, p.y])
@@ -336,6 +380,7 @@ async function scanBarcode(now) {
 const bottles = [];
 let current = null, lastEvent = 0, forceNew = false;
 let target = null, targetUntil = 0; // bottiglia scelta dalla lista da completare
+let targetKind = 'foto';            // 'codice' = si aspetta solo il codice a barre, niente foto automatiche
 let nextNum = 1;
 const now = () => performance.now();
 
@@ -602,9 +647,11 @@ async function captureJpeg() {
 
 // ---------- ciclo principale ----------
 let lastAnalysis = 0;
+let lastClassifyAt = 0, confirmOk = null;
 function loop(t) {
   requestAnimationFrame(loop);
-  if (!video.videoWidth) return;
+  watchdog(t);
+  if (!video.videoWidth || restarting) return;
   if (t - lastAnalysis >= 90 && !sheetOpen) {
     lastAnalysis = t;
     const { sharp, thumb } = sample();
@@ -640,7 +687,11 @@ function loop(t) {
       const rejected = rejectThumb && t - rejectAt < 1200 && thumbDiff(thumb, rejectThumb) < cfg.newScene;
       const v = lastVerdict ? ` · Etichetta ${Math.round(lastVerdict.score * 100)}% ${lastVerdict.score * 100 >= cfg.filter ? '✓' : '✗'}` : '';
       $('diag').textContent = `Nitidezza ${sharp.toFixed(0)} ${okS ? '✓' : '✗'} · Fermo ${motion.toFixed(1)} ${okM ? '✓' : '✗'} · Pronto ${okD ? '✓' : '✗'}${v}`;
-      hint = target ? `Completa la bottiglia n° ${target.num}` : "Inquadra l'etichetta";
+      const soloCodice = target && targetKind === 'codice' && t < targetUntil;
+      hint = soloCodice ? `Mostra il codice a barre · bottiglia n° ${target.num}`
+        : target ? `Completa la bottiglia n° ${target.num}` : "Inquadra l'etichetta";
+      if (soloCodice) { /* aspetta solo il codice a barre: nessuna foto automatica */ }
+      else {
       if (!okS) hint = 'Avvicina / metti a fuoco';
       else if (!okM) hint = 'Tieni ferma la bottiglia';
       if (okS && okM && okD && t > flashUntil) {
@@ -651,27 +702,33 @@ function loop(t) {
           hint = 'Carico il filtro etichette… (tocca per scattare)';
         } else if (rejected) {
           hint = 'Non sembra un\'etichetta · tocca per scattare';
-        } else if (!classifying) {
-          classifying = true;
+        } else if (!classifying && t - lastClassifyAt >= 600) {
+          classifying = true; lastClassifyAt = t;
           const shot = thumb;
-          labelScore().then((res) => {
+          withTimeout(labelScore(), 4000).then((res) => {
             lastVerdict = res;
             $('m-top').textContent = `${res.top || '–'} (${Math.round(res.score * 100)}%)`;
             if (res.score * 100 >= cfg.filter) {
               rejectThumb = null;
+              // serve una seconda conferma sulla stessa inquadratura: niente scatti su frame di passaggio
+              if (!confirmOk || thumbDiff(shot, confirmOk) >= cfg.newScene) { confirmOk = shot; return; }
+              confirmOk = null;
               if (!sheetOpen && mode === 'acquisisci' && now() > flashUntil) { lastShotThumb = shot; armed = false; takeLabelPhoto(now()); }
-            } else { rejectThumb = shot; rejectAt = now(); }
+            } else { confirmOk = null; rejectThumb = shot; rejectAt = now(); }
           }).catch((e) => console.warn(e)).finally(() => { classifying = false; });
         }
       } else if (!okD && okS && okM && t > flashUntil) hint = 'Etichetta presa · gira verso il codice';
+      if (!okM) confirmOk = null;
+      }
       if (t < flashUntil) hint = 'Etichetta acquisita ✓';
       const b = target || current;
       if (b && t >= flashUntil && b.photos.length && !b.barcode && !b.assente && t - lastEvent < cfg.gap * 1000) hint = 'Ora il codice a barre';
     }
     $('hint').textContent = hint;
-    if (target && t > targetUntil) { target = null; renderCurrent(); }
+    if (target && t > targetUntil) { target = null; targetKind = 'foto'; renderCurrent(); }
   }
-  if (!sheetOpen) scanBarcode(t);
+  // con ZXing (iPhone) il lettore pesa: non lo sovrapponiamo al filtro etichette
+  if (!sheetOpen && !(zxReader && classifying)) scanBarcode(t);
   draw(t);
 }
 
@@ -718,7 +775,7 @@ async function lookup(code) {
 
 let lookingUp = false;
 async function findByLabel(shot) {
-  const res = await labelScore();
+  const res = await withTimeout(labelScore(), 4000);
   lastVerdict = res;
   if (res.score * 100 < cfg.filter) { rejectThumb = shot; rejectAt = now(); return; }
   const vec = await embedCanvas(cropCanvas());
@@ -885,16 +942,16 @@ async function openBottle(b) {
     ${problems.map((p) => `<p class="err">${esc(p)}</p>`).join('')}`;
   $('sh-actions').innerHTML = '';
   if (b.error && b.retryFn) addAction('Riprova a salvare', 'big', () => { const f = b.retryFn; b.retryFn = null; b.error = null; enqueue(b, f); closeSheet(); });
-  if (!b.barcode) addAction('Ripassa il codice a barre', 'big', () => focusBottle(b, 'Mostra il codice a barre'));
-  if (b.photos.length < 4) addAction(b.photos.length ? 'Aggiungi foto etichetta' : 'Fai la foto dell\'etichetta', 'big alt', () => focusBottle(b, "Inquadra l'etichetta"));
+  if (!b.barcode) addAction('Ripassa il codice a barre', 'big', () => focusBottle(b, 'Mostra il codice a barre', 'codice'));
+  if (b.photos.length < 4) addAction(b.photos.length ? 'Aggiungi foto etichetta' : 'Fai la foto dell\'etichetta', 'big alt', () => focusBottle(b, "Inquadra l'etichetta", 'foto'));
   if (!b.barcode && !b.assente && b.photos.length) addAction('Senza codice: salva così', 'big alt', () => markAssente(b));
   addAction('Elimina questa scansione', 'mid danger', () => deleteBottle(b));
   openSheet();
 }
 
-function focusBottle(b, msg) {
+function focusBottle(b, msg, kind = 'foto') {
   if (mode !== 'acquisisci') setMode('acquisisci');
-  target = b; targetUntil = now() + 20000; armed = true; lastShotThumb = null;
+  target = b; targetKind = kind; targetUntil = now() + 20000; armed = true; lastShotThumb = null; confirmOk = null;
   closeSheet();
   banner(`${msg} · bottiglia n° ${b.num}`, 'info', 2500);
   renderList(); renderCurrent();
@@ -974,7 +1031,9 @@ function renderAll(b) { renderCard(b); renderCurrent(); renderCount(); renderQue
 
 // pulsanti
 video.addEventListener('click', () => {
-  if (mode !== 'acquisisci' || !video.videoWidth || now() < flashUntil) return;
+  // immagine ferma: il tocco riavvia la fotocamera invece di scattare
+  if (video.paused || !video.videoWidth || track?.readyState === 'ended' || now() - lastFrameAt > 1500) { lastRestart = 0; restartCamera(true); return; }
+  if (mode !== 'acquisisci' || now() < flashUntil) return;
   if (lastSample) lastShotThumb = lastSample.thumb;
   armed = false;
   takeLabelPhoto(now());
