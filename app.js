@@ -22,9 +22,9 @@ const saveCfg = () => localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
 function show(id) {
   for (const s of ['login', 'start', 'scanner']) $(s).classList.toggle('hidden', s !== id);
 }
+// Accesso libero (scelta del titolare): niente login, si entra direttamente.
 async function init() {
-  const { data } = await sb.auth.getSession();
-  show(data.session ? 'start' : 'login');
+  show('start');
 }
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -823,10 +823,10 @@ function markAssente(b) {
   checkComplete(b); closeSheet(); renderAll(b);
 }
 async function deleteBottle(b) {
-  if (!confirm(`Eliminare la bottiglia n° ${b.num} e le sue foto? Non si può annullare.`)) return;
+  if (!confirm(`Eliminare la bottiglia n° ${b.num}? Finirà nel cestino.`)) return;
   const paths = b.photos.map((p) => p.path);
   if (b.created) {
-    if (paths.length) await sb.storage.from(BUCKET).remove(paths);
+    // le foto non si cancellano: restano nell'archivio (sicurezza ad accesso libero); la scheda va nel cestino
     const { error } = await sb.from(TABLE).delete().eq('id', b.id);
     if (error) { toast('Non eliminata: ' + error.message, 3000); return; }
   }
