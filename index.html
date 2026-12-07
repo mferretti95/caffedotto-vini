@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Caffedotto Vini – Scanner (prototipo)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- LOGIN -->
+<section id="login" class="screen hidden">
+  <div class="login-box">
+    <h1>Caffedotto Vini</h1>
+    <p class="sub">Prototipo scanner</p>
+    <form id="login-form">
+      <input id="email" type="email" autocomplete="username" placeholder="Email" required>
+      <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
+      <button type="submit" class="big">Entra</button>
+    </form>
+    <p id="login-err" class="err"></p>
+  </div>
+</section>
+
+<!-- START (serve un tocco per avviare fotocamera e vibrazione) -->
+<section id="start" class="screen hidden">
+  <div class="login-box">
+    <h1>Pronto</h1>
+    <p class="sub">Inquadra un'etichetta alla volta dentro il riquadro.<br>Poi gira la bottiglia verso il codice a barre.</p>
+    <button id="btn-start" class="big">Avvia scanner</button>
+    <button id="btn-logout" class="link">Esci</button>
+  </div>
+</section>
+
+<!-- SCANNER -->
+<section id="scanner" class="screen hidden">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+
+  <div id="topbar">
+    <div id="count">0 bottiglie</div>
+    <div id="queue"></div>
+    <button id="btn-torch" class="icon hidden" title="Torcia">🔦</button>
+    <button id="btn-settings" class="icon" title="Regolazioni">⚙️</button>
+  </div>
+
+  <div id="hint">Inquadra l'etichetta</div>
+
+  <div id="bottom">
+    <div id="current"></div>
+    <div id="thumbs"></div>
+    <button id="btn-next" class="big">Nuova bottiglia</button>
+  </div>
+
+  <div id="settings" class="hidden">
+    <h2>Regolazioni (prototipo)</h2>
+    <div class="meters">
+      <div>Nitidezza: <b id="m-sharp">0</b></div>
+      <div>Movimento: <b id="m-motion">0</b></div>
+      <div>Diff. da ultima foto: <b id="m-diff">0</b></div>
+      <div>Lettore codici: <b id="m-reader">–</b></div>
+    </div>
+    <label>Nitidezza minima <span id="v-sharp"></span><input id="s-sharp" type="range" min="5" max="400" step="5"></label>
+    <label>Movimento max (fermo) <span id="v-still"></span><input id="s-still" type="range" min="1" max="20" step="0.5"></label>
+    <label>Tempo fermo (ms) <span id="v-stable"></span><input id="s-stable" type="range" min="150" max="1500" step="50"></label>
+    <label>Cambio scena per nuova foto <span id="v-new"></span><input id="s-new" type="range" min="4" max="60" step="1"></label>
+    <label>Pausa che separa due bottiglie (s) <span id="v-gap"></span><input id="s-gap" type="range" min="1" max="15" step="0.5"></label>
+    <div class="row">
+      <button id="btn-bg" class="mid">Memorizza sfondo</button>
+      <button id="btn-reset" class="mid">Valori predefiniti</button>
+    </div>
+    <button id="btn-close-settings" class="big">Chiudi</button>
+  </div>
+
+  <div id="toast"></div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js" defer></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
