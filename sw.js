@@ -1,8 +1,8 @@
 // Caffedotto Vini – service worker
 // File dell'app: prima la rete (così prendi sempre l'ultima versione), cache se sei offline.
 // Librerie e modello MobileNet: dalla cache (non si riscaricano ogni volta).
-const VERSION = 'vini-v1';
-const SHELL = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './icons/icon-192.png'];
+const VERSION = 'vini-v2';
+const SHELL = ['./', './index.html', './app.js', './style.css', './catalogo.html', './catalogo.js', './catalogo.css', './manifest.webmanifest', './icons/icon-192.png'];
 const CACHE_FIRST_HOSTS = ['cdn.jsdelivr.net', 'tfhub.dev', 'www.kaggle.com', 'storage.googleapis.com'];
 
 self.addEventListener('install', (e) => {

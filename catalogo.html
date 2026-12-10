@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Vini">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>Caffedotto Vini – Catalogo</title>
+<link rel="stylesheet" href="catalogo.css?v=1">
+</head>
+<body>
+
+<div id="stick">
+  <div class="bar">
+    <a class="back" href="./" title="Torna allo scanner" aria-label="Torna allo scanner">📷</a>
+    <h1>Catalogo vini</h1>
+    <button id="btn-prezzi" class="cta">💶 Inserisci prezzi</button>
+  </div>
+</div>
+<header id="top">
+  <div class="search">
+    <input id="q" type="search" placeholder="Cerca nome, produttore, regione, vitigno…" autocomplete="off">
+    <select id="sort" aria-label="Ordina">
+      <option value="n">Ordine di inserimento</option>
+      <option value="nome">Nome A–Z</option>
+      <option value="produttore">Produttore A–Z</option>
+      <option value="prezzo_asc">Prezzo tavolo ↑</option>
+      <option value="prezzo_desc">Prezzo tavolo ↓</option>
+      <option value="regione">Regione</option>
+    </select>
+  </div>
+  <div class="filters">
+    <div class="group" id="f-prezzo" data-name="prezzo">
+      <button data-v="">Tutti <i id="c-tutti"></i></button>
+      <button data-v="pronto" class="g">✓ Con prezzo <i id="c-pronto"></i></button>
+      <button data-v="verificare" class="y">⚠ Da verificare <i id="c-verificare"></i></button>
+      <button data-v="senza" class="r">✕ Senza prezzo <i id="c-senza"></i></button>
+    </div>
+    <div class="group" id="f-tipo" data-name="tipo" data-multi="1">
+      <button data-v="bianco">Bianchi</button>
+      <button data-v="rosso">Rossi</button>
+      <button data-v="rosato">Rosati</button>
+      <button data-v="spumante">Spumanti</button>
+      <button data-v="champagne">Champagne</button>
+      <button data-v="alcolici">Alcolici</button>
+    </div>
+    <div class="group" id="f-gusto" data-name="gusto">
+      <button data-v="secco">Secchi</button>
+      <button data-v="dolce">Dolci</button>
+      <span class="sep"></span>
+      <button data-v="fermo" data-name="stile">Fermi</button>
+      <button data-v="bollicine" data-name="stile">Con bollicine</button>
+    </div>
+  </div>
+  <div id="summary"></div>
+</header>
+
+<main id="grid" aria-live="polite"><p class="empty">Caricamento…</p></main>
+
+<!-- scheda vino -->
+<div id="sheet" class="overlay hidden" role="dialog" aria-modal="true">
+  <div class="panel">
+    <button class="close" data-close aria-label="Chiudi">✕</button>
+    <div id="sheet-body"></div>
+  </div>
+</div>
+
+<!-- inserimento prezzi bottiglia per bottiglia -->
+<div id="wizard" class="overlay hidden" role="dialog" aria-modal="true">
+  <div class="panel wiz">
+    <div class="wiz-head">
+      <div id="wiz-step"></div>
+      <button class="close" id="wiz-close" aria-label="Esci">✕</button>
+    </div>
+    <div class="wiz-progress"><div id="wiz-bar"></div></div>
+    <div id="wiz-body"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script type="module" src="catalogo.js?v=1"></script>
+</body>
+</html>
