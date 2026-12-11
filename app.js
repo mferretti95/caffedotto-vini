@@ -1020,7 +1020,7 @@ async function openScheda(w, dup, via) {
     ${row('Codice a barre', w.barcode)}
     ${row('Tipo', w.tipo)}${row('Denominazione', w.denominazione)}${row('Annata', w.annata)}
     ${row('Vitigni', w.vitigni)}${row('Gradazione', w.gradazione != null ? w.gradazione + '%' : null)}
-    ${row('Regione', w.regione)}${row('Abbinamenti', w.abbinamenti)}${row('Descrizione', w.descrizione)}
+    ${row('Regione', w.regione)}${row('Provenienza', w.provenienza)}${row('Abbinamenti', w.abbinamenti)}${row('Descrizione', w.descrizione)}
     ${row('Prezzo medio online', w.prezzo_medio_online != null ? euro(w.prezzo_medio_online) : null)}
     ${ric ? '' : '<p class="note">Caratteristiche e prezzo verranno compilati dalla ricerca con Claude (fase 3).</p>'}
     ${dup > 1 ? `<p class="note">⚠ Ci sono ${dup} articoli con questo codice: mostro il più recente.</p>` : ''}

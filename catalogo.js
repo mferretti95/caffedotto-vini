@@ -97,7 +97,7 @@ function matches(w, skipPrezzo = false) {
   if (st.stile === 'fermo' && w.effervescenza !== 'fermo') return false;
   if (st.stile === 'bollicine' && !['frizzante', 'spumante'].includes(w.effervescenza)) return false;
   if (st.q) {
-    const hay = norm([w.nome, w.produttore, w.denominazione, w.regione, w.vitigni, w.barcode, '#' + w.n].join(' '));
+    const hay = norm([w.nome, w.produttore, w.denominazione, w.regione, w.provenienza, w.vitigni, w.barcode, '#' + w.n].join(' '));
     if (!norm(st.q).split(/\s+/).every((t) => hay.includes(t))) return false;
   }
   return true;
@@ -197,7 +197,7 @@ async function openSheet(w) {
       <div><span>Stile</span>${seg('effervescenza', w.effervescenza, [['fermo', 'Fermo'], ['frizzante', 'Frizzante'], ['spumante', 'Spumante']])}</div>
     </div>
     <div class="info">
-      ${row('Denominazione', w.denominazione)}${row('Regione', w.regione)}${row('Vitigni', w.vitigni)}
+      ${row('Denominazione', w.denominazione)}${row('Regione', w.regione)}${row('Provenienza', w.provenienza)}${row('Vitigni', w.vitigni)}
       ${row('Gradazione', w.gradazione != null ? String(w.gradazione).replace('.', ',') + '% vol' : null)}
       ${row('Descrizione', w.descrizione)}${row('Abbinamenti', w.abbinamenti)}
       ${row('Prezzo d\'acquisto online', w.prezzo_medio_online != null ? euro(w.prezzo_medio_online) : null)}
